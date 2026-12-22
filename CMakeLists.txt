@@ -56,6 +56,8 @@ if(RA_ENABLE_TSAN)
     endif()
 endif()
 
+include(CTest)
+
 add_subdirectory(proto)
 add_subdirectory(core)
 add_subdirectory(relay)
