@@ -16,31 +16,31 @@ namespace ra::proto {
         public:
             explicit ByteWriter(std::vector<std::uint8_t>& buffer) noexcept : buf_(buffer) {}
 
-            void writeU8(std::uint8_t v) {
+            void writeU8(std::uint8_t v) const {
                 buf_.push_back(v);
             }
 
-            void writeBool(bool v) {
+            void writeBool(bool v) const {
                 writeU8(v ? 1U : 0U);
             }
 
-            void writeBe16(std::uint16_t v) {
+            void writeBe16(std::uint16_t v) const {
                 writeU8(static_cast<std::uint8_t>((v >> 8U) & 0xFFU));
                 writeU8(static_cast<std::uint8_t>(v & 0xFFU));
             }
 
-            void writeBe32(std::uint32_t v) {
+            void writeBe32(std::uint32_t v) const {
                 writeU8(static_cast<std::uint8_t>((v >> 24U) & 0xFFU));
                 writeU8(static_cast<std::uint8_t>((v >> 16U) & 0xFFU));
                 writeU8(static_cast<std::uint8_t>((v >> 8U) & 0xFFU));
                 writeU8(static_cast<std::uint8_t>(v & 0xFFU));
             }
 
-            void writeBeI32(std::int32_t v) {
+            void writeBeI32(std::int32_t v) const {
                 writeBe32(std::bit_cast<std::uint32_t>(v));
             }
 
-            void writeBe64(std::uint64_t v) {
+            void writeBe64(std::uint64_t v) const {
                 for (unsigned shift = 56U;; shift -= 8U) {
                     writeU8(static_cast<std::uint8_t>((v >> shift) & 0xFFU));
                     if (shift == 0U) {
@@ -49,7 +49,7 @@ namespace ra::proto {
                 }
             }
 
-            void writeBytes(std::span<const std::uint8_t> bytes) {
+            void writeBytes(std::span<const std::uint8_t> bytes) const {
                 if (bytes.empty()) {
                     return;
                 }
@@ -219,7 +219,7 @@ private:
     }
     msg.compression = static_cast<CompressionCodec>(rawCodec);
 
-    const auto maxDim = static_cast<std::int32_t>(kMaxDimension);
+    constexpr auto maxDim = static_cast<std::int32_t>(kMaxDimension);
     const auto& r = msg.update.dirtyRect;
     if (msg.screenWidth == 0U || msg.screenHeight == 0U ||
         msg.screenWidth > kMaxDimension || msg.screenHeight > kMaxDimension ||
@@ -313,8 +313,8 @@ ProtocolError serializeMessage(
     ProtocolError validationErr = ProtocolError::None;
 
     std::visit(
-        [&](const auto& msg) {
-            using T = std::decay_t<decltype(msg)>;
+        [&]<typename T0>(const T0& msg) {
+            using T = std::decay_t<T0>;
             if constexpr (std::is_same_v<T, HandshakeMessage>) {
                 msgType = MessageType::Handshake;
                 if (!isValidRole(static_cast<std::uint8_t>(msg.role))) {
@@ -337,7 +337,7 @@ ProtocolError serializeMessage(
                     validationErr = ProtocolError::InvalidEnumValue;
                     return;
                 }
-                const auto maxDim = static_cast<std::int32_t>(kMaxDimension);
+                constexpr auto maxDim = static_cast<std::int32_t>(kMaxDimension);
                 const auto& r = msg.update.dirtyRect;
                 if (msg.screenWidth == 0U || msg.screenHeight == 0U ||
                     msg.screenWidth > kMaxDimension || msg.screenHeight > kMaxDimension ||
