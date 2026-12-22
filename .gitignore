@@ -1,0 +1,48 @@
+# Каталоги сборки CMake (CLion и ручной запуск из терминала)
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+
+# Локальные файлы конфигурации CMake, если сборка случайно запущена in-source
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+Makefile
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
+CMakeUserPresets.json
+
+# Настройки CLion / JetBrains (аналог .idea в IntelliJ)
+.idea/
+*.iml
+
+# Кэш clangd (если включён в CLion)
+.cache/
+
+# Скомпилированные объектные файлы, библиотеки и бинарники (Linux и Windows/MinGW)
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dll
+*.exe
+*.pdb
+*.ilk
+
+# Дампы памяти и отладочные артефакты
+/core.[0-9]*
+vgcore.*
+*.stackdump
+
+# Временные файлы ОС и редакторов
+.DS_Store
+Thumbs.db
+*~
+*.swp
