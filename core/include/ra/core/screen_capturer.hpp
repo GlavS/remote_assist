@@ -6,25 +6,23 @@
 #include <vector>
 
 namespace ra::core {
+    struct Rect {
+        std::int32_t x{0};
+        std::int32_t y{0};
+        std::int32_t width{0};
+        std::int32_t height{0};
+    };
 
-struct Rect {
-    std::int32_t x{0};
-    std::int32_t y{0};
-    std::int32_t width{0};
-    std::int32_t height{0};
-};
+    struct FrameUpdate {
+        Rect dirtyRect{};
+        std::vector<std::uint8_t> pixelsBgra{};
+    };
 
-struct FrameUpdate {
-    Rect dirtyRect{};
-    std::vector<std::uint8_t> pixelsBgra{};
-};
+    class IScreenCapturer {
+    public:
+        virtual ~IScreenCapturer() = default;
 
-class IScreenCapturer {
-public:
-    virtual ~IScreenCapturer() = default;
-
-    [[nodiscard]] virtual std::optional<FrameUpdate> captureNext(
-        std::chrono::milliseconds timeoutMs) = 0;
-};
-
+        [[nodiscard]] virtual std::optional<FrameUpdate> captureNext(
+            std::chrono::milliseconds timeoutMs) = 0;
+    };
 } // namespace ra::core

@@ -11,7 +11,6 @@
 #include <unordered_map>
 
 namespace ra::relay {
-
     using SessionId = std::uint64_t;
     using Clock = std::chrono::steady_clock;
 
@@ -39,12 +38,12 @@ namespace ra::relay {
         [[nodiscard]] std::string issueToken(Clock::time_point now = Clock::now());
 
         [[nodiscard]] AttachResult attach(
-            const std::string& token,
+            const std::string &token,
             proto::ClientRole role,
             SessionId sessionId,
             Clock::time_point now = Clock::now());
 
-        [[nodiscard]] std::optional<SessionId> closeByToken(const std::string& token);
+        [[nodiscard]] std::optional<SessionId> closeByToken(const std::string &token);
 
         std::size_t purgeExpired(Clock::time_point now = Clock::now());
 
@@ -72,5 +71,4 @@ namespace ra::relay {
         TokenGenerator tokenGenerator_{};
         std::unordered_map<std::string, Entry> entries_{};
     };
-
 } // namespace ra::relay

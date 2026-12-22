@@ -8,53 +8,53 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(RA_ENABLE_ASAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(RA_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 
-if(RA_ENABLE_ASAN AND RA_ENABLE_TSAN)
+if (RA_ENABLE_ASAN AND RA_ENABLE_TSAN)
     message(FATAL_ERROR "RA_ENABLE_ASAN and RA_ENABLE_TSAN cannot be enabled at the same time")
-endif()
+endif ()
 
 add_library(ra_compiler_flags INTERFACE)
 
-if(MSVC)
+if (MSVC)
     target_compile_options(ra_compiler_flags INTERFACE /W4 /permissive-)
-else()
+else ()
     target_compile_options(ra_compiler_flags INTERFACE
-        -Wall
-        -Wextra
-        -Wpedantic
-        -Wconversion
-        -Wsign-conversion
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Wconversion
+            -Wsign-conversion
     )
-endif()
+endif ()
 
-if(RA_ENABLE_ASAN)
-    if(MSVC)
+if (RA_ENABLE_ASAN)
+    if (MSVC)
         target_compile_options(ra_compiler_flags INTERFACE /fsanitize=address /Zi)
-    else()
+    else ()
         target_compile_options(ra_compiler_flags INTERFACE
-            -fsanitize=address,undefined
-            -fno-omit-frame-pointer
-            -g
+                -fsanitize=address,undefined
+                -fno-omit-frame-pointer
+                -g
         )
         target_link_options(ra_compiler_flags INTERFACE
-            -fsanitize=address,undefined
+                -fsanitize=address,undefined
         )
-    endif()
-endif()
+    endif ()
+endif ()
 
-if(RA_ENABLE_TSAN)
-    if(MSVC)
+if (RA_ENABLE_TSAN)
+    if (MSVC)
         message(FATAL_ERROR "ThreadSanitizer is not supported on MSVC")
-    else()
+    else ()
         target_compile_options(ra_compiler_flags INTERFACE
-            -fsanitize=thread
-            -fno-omit-frame-pointer
-            -g
+                -fsanitize=thread
+                -fno-omit-frame-pointer
+                -g
         )
         target_link_options(ra_compiler_flags INTERFACE
-            -fsanitize=thread
+                -fsanitize=thread
         )
-    endif()
-endif()
+    endif ()
+endif ()
 
 include(CTest)
 

@@ -20,7 +20,7 @@ int main() {
     ra::relay::TokenHttpServer httpServer(io, registry, "127.0.0.1", 8080U);
 
     boost::asio::signal_set signals(io, SIGINT, SIGTERM);
-    signals.async_wait([&](const boost::system::error_code&, int) {
+    signals.async_wait([&](const boost::system::error_code &, int) {
         httpServer.stop();
         relayServer.stop();
         io.stop();
@@ -30,7 +30,7 @@ int main() {
     httpServer.start();
 
     std::cout << "ra_relay TCP: 127.0.0.1:" << relayServer.localPort()
-              << ", HTTP: 127.0.0.1:" << httpServer.localPort() << '\n';
+            << ", HTTP: 127.0.0.1:" << httpServer.localPort() << '\n';
 
     io.run();
     return 0;

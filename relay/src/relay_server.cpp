@@ -5,6 +5,7 @@
 
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/system/error_code.hpp>
 
@@ -16,36 +17,26 @@
 #include <vector>
 
 namespace ra::relay {
-
     namespace net = boost::asio;
     using tcp = net::ip::tcp;
 
     namespace {
-
-        using SharedBytes = std::shared_ptr<std::vector<std::uint8_t>>;
+        using SharedBytes = std::shared_ptr<std::vector<std::uint8_t> >;
 
         SharedBytes makeCloseFrame() {
-            std::vector<std::uint8_t> payload;
+            auto raw = std::make_shared<std::vector<std::uint8_t> >();
             const proto::ProtocolError serErr =
-                proto::serializeMessage(proto::CloseSessionMessage{}, payload);
+                    proto::serializeMessage(proto::CloseSessionMessage{}, *raw);
             if (serErr != proto::ProtocolError::None) {
-                return {};
-            }
-
-            auto raw = std::make_shared<std::vector<std::uint8_t>>();
-            const proto::ProtocolError encErr =
-                proto::encodeFrame(proto::MessageType::CloseSession, payload, *raw);
-            if (encErr != proto::ProtocolError::None) {
                 return {};
             }
             return raw;
         }
-
     } // namespace
     class RelaySession : public std::enable_shared_from_this<RelaySession> {
     public:
         RelaySession(
-            RelayServer& server,
+            RelayServer &server,
             SessionId id,
             tcp::socket socket,
             net::strand<net::io_context::executor_type> strand)
@@ -62,7 +53,7 @@ namespace ra::relay {
             handshakeTimer_.async_wait(
                 net::bind_executor(
                     strand_,
-                    [self](const boost::system::error_code& ec) {
+                    [self](const boost::system::error_code &ec) {
                         if (!ec && !self->handshakeCompleted_ && !self->closed_) {
                             self->closeWithOptionalNotice(true);
                         }
@@ -86,6 +77,7 @@ namespace ra::relay {
                 pendingPrePairFrames_.pop_front();
             }
         }
+
         void enqueueRawFrame(SharedBytes frame) {
             if (closed_ || !frame || frame->empty()) {
                 return;
@@ -137,6 +129,7 @@ namespace ra::relay {
             token_.clear();
             server_.onSessionClosed(id_, tokenCopy, peerCopy);
         }
+
     private:
         void closeWithOptionalNotice(bool sendClose) {
             if (closed_) {
@@ -159,12 +152,12 @@ namespace ra::relay {
                 net::buffer(readScratch_),
                 net::bind_executor(
                     strand_,
-                    [self](const boost::system::error_code& ec, std::size_t bytesRead) {
+                    [self](const boost::system::error_code &ec, std::size_t bytesRead) {
                         self->onRead(ec, bytesRead);
                     }));
         }
 
-        void onRead(const boost::system::error_code& ec, std::size_t bytesRead) {
+        void onRead(const boost::system::error_code &ec, std::size_t bytesRead) {
             if (closed_) {
                 return;
             }
@@ -174,12 +167,12 @@ namespace ra::relay {
             }
 
             constexpr std::size_t kMaxBufferedBytes =
-                proto::kFrameHeaderSize + proto::kMaxPayloadSize;
+                    proto::kFrameHeaderSize + proto::kMaxPayloadSize;
             if (bytesRead > kMaxBufferedBytes ||
                 inboundBuffer_.size() > kMaxBufferedBytes - bytesRead) {
                 forceClose();
                 return;
-                }
+            }
 
             inboundBuffer_.insert(
                 inboundBuffer_.end(),
@@ -193,85 +186,87 @@ namespace ra::relay {
 
             doRead();
         }
-    bool processBufferedFrames() {
-        std::size_t offset = 0U;
-        while (offset < inboundBuffer_.size()) {
-            const std::span<const std::uint8_t> remaining(
-                inboundBuffer_.data() + offset,
-                inboundBuffer_.size() - offset);
 
-            const proto::DecodeFrameResult decoded = proto::tryDecodeFrame(remaining);
-            if (decoded.status == proto::DecodeFrameStatus::NeedMoreData) {
-                break;
+        bool processBufferedFrames() {
+            std::size_t offset = 0U;
+            while (offset < inboundBuffer_.size()) {
+                const std::span<const std::uint8_t> remaining(
+                    inboundBuffer_.data() + offset,
+                    inboundBuffer_.size() - offset);
+
+                const proto::DecodeFrameResult decoded = proto::tryDecodeFrame(remaining);
+                if (decoded.status == proto::DecodeFrameStatus::NeedMoreData) {
+                    break;
+                }
+                if (decoded.status == proto::DecodeFrameStatus::Error) {
+                    return false;
+                }
+
+                const std::size_t frameTotalSize = decoded.bytesConsumed;
+                if (!handshakeCompleted_) {
+                    if (!handleHandshake(decoded.frame)) {
+                        return false;
+                    }
+                } else {
+                    if (decoded.frame.header.type == proto::MessageType::CloseSession) {
+                        forceClose();
+                        return true;
+                    }
+                    if (!forwardRawFrame(remaining.first(frameTotalSize))) {
+                        return false;
+                    }
+                }
+
+                offset += frameTotalSize;
             }
-            if (decoded.status == proto::DecodeFrameStatus::Error) {
+
+            if (offset > 0U) {
+                inboundBuffer_.erase(
+                    inboundBuffer_.begin(),
+                    inboundBuffer_.begin() + static_cast<std::ptrdiff_t>(offset));
+            }
+            return true;
+        }
+
+        bool handleHandshake(const proto::FrameView &frame) {
+            if (frame.header.type != proto::MessageType::Handshake) {
                 return false;
             }
 
-            const std::size_t frameTotalSize = decoded.bytesConsumed;
-            if (!handshakeCompleted_) {
-                if (!handleHandshake(decoded.frame)) {
-                    return false;
-                }
-            } else {
-                if (decoded.frame.header.type == proto::MessageType::CloseSession) {
-                    forceClose();
-                    return true;
-                }
-                if (!forwardRawFrame(remaining.first(frameTotalSize))) {
-                    return false;
-                }
+            const auto msgResult = proto::deserializeMessage(frame);
+            if (msgResult.error != proto::ProtocolError::None) {
+                return false;
             }
 
-            offset += frameTotalSize;
-        }
-
-        if (offset > 0U) {
-            inboundBuffer_.erase(
-                inboundBuffer_.begin(),
-                inboundBuffer_.begin() + static_cast<std::ptrdiff_t>(offset));
-        }
-        return true;
-    }
-
-    bool handleHandshake(const proto::FrameView& frame) {
-        if (frame.header.type != proto::MessageType::Handshake) {
-            return false;
-        }
-
-        const auto msgResult = proto::deserializeMessage(frame);
-        if (msgResult.error != proto::ProtocolError::None) {
-            return false;
-        }
-
-        const auto* handshake = std::get_if<proto::HandshakeMessage>(&msgResult.value);
-        if (handshake == nullptr) {
-            return false;
-        }
-
-        const AttachResult attached =
-            server_.registry_.attach(handshake->token, handshake->role, id_);
-        if (attached.status != AttachStatus::Attached) {
-            return false;
-        }
-
-        handshakeCompleted_ = true;
-        handshakeTimer_.cancel();
-        token_ = handshake->token;
-
-        if (attached.peerSessionId.has_value()) {
-            const SessionId peerId = *attached.peerSessionId;
-            pairWith(peerId);
-            if (auto peer = server_.findSession(peerId)) {
-                peer->pairWith(id_);
+            const auto *handshake = std::get_if<proto::HandshakeMessage>(&msgResult.value);
+            if (handshake == nullptr) {
+                return false;
             }
+
+            const AttachResult attached =
+                    server_.registry_.attach(handshake->token, handshake->role, id_);
+            if (attached.status != AttachStatus::Attached) {
+                return false;
+            }
+
+            handshakeCompleted_ = true;
+            handshakeTimer_.cancel();
+            token_ = handshake->token;
+
+            if (attached.peerSessionId.has_value()) {
+                const SessionId peerId = *attached.peerSessionId;
+                pairWith(peerId);
+                if (auto peer = server_.findSession(peerId)) {
+                    peer->pairWith(id_);
+                }
+            }
+            return true;
         }
-        return true;
-    }
+
         bool forwardRawFrame(std::span<const std::uint8_t> rawFrame) {
-            auto copy = std::make_shared<std::vector<std::uint8_t>>(
-            rawFrame.begin(),
-            rawFrame.end());
+            auto copy = std::make_shared<std::vector<std::uint8_t> >(
+                rawFrame.begin(),
+                rawFrame.end());
 
             if (!peerId_.has_value()) {
                 if (pendingPrePairFrames_.size() >= server_.config_.maxPendingWriteFrames) {
@@ -305,7 +300,7 @@ namespace ra::relay {
                 net::buffer(*current),
                 net::bind_executor(
                     strand_,
-                    [self](const boost::system::error_code& ec, std::size_t) {
+                    [self](const boost::system::error_code &ec, std::size_t) {
                         if (ec) {
                             self->forceClose();
                             return;
@@ -317,7 +312,7 @@ namespace ra::relay {
                     }));
         }
 
-        RelayServer& server_;
+        RelayServer &server_;
         SessionId id_{0U};
         tcp::socket socket_;
         net::strand<net::io_context::executor_type> strand_;
@@ -334,9 +329,10 @@ namespace ra::relay {
         std::string token_{};
         std::optional<SessionId> peerId_{};
     };
+
     RelayServer::RelayServer(
-        net::io_context& io,
-        SessionRegistry& registry,
+        net::io_context &io,
+        SessionRegistry &registry,
         RelayConfig config)
         : io_(io),
           strand_(net::make_strand(io)),
@@ -357,16 +353,21 @@ namespace ra::relay {
     }
 
     void RelayServer::stop() {
-        stopped_ = true;
-        boost::system::error_code ignored;
-        acceptor_.close(ignored);
+        net::post(strand_, [this]() {
+            if (stopped_) {
+                return;
+            }
+            stopped_ = true;
+            boost::system::error_code ignored;
+            acceptor_.close(ignored);
 
-        auto snapshot = sessions_;
-        for (auto& [id, session] : snapshot) {
-            (void)id;
-            session->forceClose();
-        }
-        sessions_.clear();
+            auto snapshot = sessions_;
+            for (auto &[id, session]: snapshot) {
+                (void) id;
+                session->forceClose();
+            }
+            sessions_.clear();
+        });
     }
 
     std::uint16_t RelayServer::localPort() const noexcept {
@@ -374,6 +375,7 @@ namespace ra::relay {
         const auto ep = acceptor_.local_endpoint(ec);
         return ec ? 0U : ep.port();
     }
+
     void RelayServer::doAccept() {
         if (stopped_) {
             return;
@@ -381,7 +383,7 @@ namespace ra::relay {
 
         acceptor_.async_accept(
             strand_,
-            [this](const boost::system::error_code& ec, tcp::socket socket) {
+            [this](const boost::system::error_code &ec, tcp::socket socket) {
                 if (stopped_) {
                     return;
                 }
@@ -410,12 +412,12 @@ namespace ra::relay {
 
     void RelayServer::onSessionClosed(
         SessionId id,
-        const std::string& token,
+        const std::string &token,
         std::optional<SessionId> peerId) {
         removeSession(id);
 
         if (!token.empty()) {
-            (void)registry_.closeByToken(token);
+            (void) registry_.closeByToken(token);
         }
 
         if (peerId.has_value()) {
@@ -424,5 +426,4 @@ namespace ra::relay {
             }
         }
     }
-
 } // namespace ra::relay

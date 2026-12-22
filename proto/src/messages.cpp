@@ -6,15 +6,16 @@
 
 namespace ra::proto {
     namespace {
-
         enum class InputEventKind : std::uint8_t {
             MouseMove = 1,
             MouseButton = 2,
             KeyEvent = 3,
         };
+
         class ByteWriter {
         public:
-            explicit ByteWriter(std::vector<std::uint8_t>& buffer) noexcept : buf_(buffer) {}
+            explicit ByteWriter(std::vector<std::uint8_t> &buffer) noexcept : buf_(buffer) {
+            }
 
             void writeU8(std::uint8_t v) const {
                 buf_.push_back(v);
@@ -59,102 +60,105 @@ namespace ra::proto {
             }
 
         private:
-            std::vector<std::uint8_t>& buf_;
+            std::vector<std::uint8_t> &buf_;
         };
-class ByteReader {
-public:
-    explicit ByteReader(std::span<const std::uint8_t> data) noexcept : data_(data) {}
 
-    [[nodiscard]] bool empty() const noexcept {
-        return offset_ == data_.size();
-    }
+        class ByteReader {
+        public:
+            explicit ByteReader(std::span<const std::uint8_t> data) noexcept : data_(data) {
+            }
 
-    [[nodiscard]] std::size_t remaining() const noexcept {
-        return data_.size() - offset_;
-    }
+            [[nodiscard]] bool empty() const noexcept {
+                return offset_ == data_.size();
+            }
 
-    [[nodiscard]] bool readU8(std::uint8_t& out) noexcept {
-        if (remaining() < 1U) {
-            return false;
-        }
-        out = data_[offset_];
-        offset_ += 1U;
-        return true;
-    }
+            [[nodiscard]] std::size_t remaining() const noexcept {
+                return data_.size() - offset_;
+            }
 
-    [[nodiscard]] bool readBool(bool& out, ProtocolError& err) noexcept {
-        std::uint8_t raw = 0U;
-        if (!readU8(raw)) {
-            err = ProtocolError::TruncatedPayload;
-            return false;
-        }
-        if (raw > 1U) {
-            err = ProtocolError::InvalidEnumValue;
-            return false;
-        }
-        out = (raw == 1U);
-        return true;
-    }
+            [[nodiscard]] bool readU8(std::uint8_t &out) noexcept {
+                if (remaining() < 1U) {
+                    return false;
+                }
+                out = data_[offset_];
+                offset_ += 1U;
+                return true;
+            }
 
-    [[nodiscard]] bool readBe16(std::uint16_t& out) noexcept {
-        if (remaining() < 2U) {
-            return false;
-        }
-        const std::uint32_t b0 = data_[offset_];
-        const std::uint32_t b1 = data_[offset_ + 1U];
-        out = static_cast<std::uint16_t>((b0 << 8U) | b1);
-        offset_ += 2U;
-        return true;
-    }
+            [[nodiscard]] bool readBool(bool &out, ProtocolError &err) noexcept {
+                std::uint8_t raw = 0U;
+                if (!readU8(raw)) {
+                    err = ProtocolError::TruncatedPayload;
+                    return false;
+                }
+                if (raw > 1U) {
+                    err = ProtocolError::InvalidEnumValue;
+                    return false;
+                }
+                out = (raw == 1U);
+                return true;
+            }
 
-    [[nodiscard]] bool readBe32(std::uint32_t& out) noexcept {
-        if (remaining() < 4U) {
-            return false;
-        }
-        const std::uint32_t b0 = data_[offset_];
-        const std::uint32_t b1 = data_[offset_ + 1U];
-        const std::uint32_t b2 = data_[offset_ + 2U];
-        const std::uint32_t b3 = data_[offset_ + 3U];
-        out = (b0 << 24U) | (b1 << 16U) | (b2 << 8U) | b3;
-        offset_ += 4U;
-        return true;
-    }
+            [[nodiscard]] bool readBe16(std::uint16_t &out) noexcept {
+                if (remaining() < 2U) {
+                    return false;
+                }
+                const std::uint32_t b0 = data_[offset_];
+                const std::uint32_t b1 = data_[offset_ + 1U];
+                out = static_cast<std::uint16_t>((b0 << 8U) | b1);
+                offset_ += 2U;
+                return true;
+            }
 
-    [[nodiscard]] bool readBeI32(std::int32_t& out) noexcept {
-        std::uint32_t raw = 0U;
-        if (!readBe32(raw)) {
-            return false;
-        }
-        out = std::bit_cast<std::int32_t>(raw);
-        return true;
-    }
+            [[nodiscard]] bool readBe32(std::uint32_t &out) noexcept {
+                if (remaining() < 4U) {
+                    return false;
+                }
+                const std::uint32_t b0 = data_[offset_];
+                const std::uint32_t b1 = data_[offset_ + 1U];
+                const std::uint32_t b2 = data_[offset_ + 2U];
+                const std::uint32_t b3 = data_[offset_ + 3U];
+                out = (b0 << 24U) | (b1 << 16U) | (b2 << 8U) | b3;
+                offset_ += 4U;
+                return true;
+            }
 
-    [[nodiscard]] bool readBe64(std::uint64_t& out) noexcept {
-        if (remaining() < 8U) {
-            return false;
-        }
-        std::uint64_t acc = 0U;
-        for (std::size_t i = 0; i < 8U; ++i) {
-            acc = (acc << 8U) | static_cast<std::uint64_t>(data_[offset_ + i]);
-        }
-        out = acc;
-        offset_ += 8U;
-        return true;
-    }
+            [[nodiscard]] bool readBeI32(std::int32_t &out) noexcept {
+                std::uint32_t raw = 0U;
+                if (!readBe32(raw)) {
+                    return false;
+                }
+                out = std::bit_cast<std::int32_t>(raw);
+                return true;
+            }
 
-    [[nodiscard]] bool readBytes(std::size_t count, std::span<const std::uint8_t>& out) noexcept {
-        if (remaining() < count) {
-            return false;
-        }
-        out = data_.subspan(offset_, count);
-        offset_ += count;
-        return true;
-    }
+            [[nodiscard]] bool readBe64(std::uint64_t &out) noexcept {
+                if (remaining() < 8U) {
+                    return false;
+                }
+                std::uint64_t acc = 0U;
+                for (std::size_t i = 0; i < 8U; ++i) {
+                    acc = (acc << 8U) | static_cast<std::uint64_t>(data_[offset_ + i]);
+                }
+                out = acc;
+                offset_ += 8U;
+                return true;
+            }
 
-private:
-    std::span<const std::uint8_t> data_{};
-    std::size_t offset_{0};
-};
+            [[nodiscard]] bool readBytes(std::size_t count, std::span<const std::uint8_t> &out) noexcept {
+                if (remaining() < count) {
+                    return false;
+                }
+                out = data_.subspan(offset_, count);
+                offset_ += count;
+                return true;
+            }
+
+        private:
+            std::span<const std::uint8_t> data_{};
+            std::size_t offset_{0};
+        };
+
         [[nodiscard]] bool isValidRole(std::uint8_t raw) noexcept {
             return raw == static_cast<std::uint8_t>(ClientRole::Agent) ||
                    raw == static_cast<std::uint8_t>(ClientRole::Viewer);
@@ -171,244 +175,245 @@ private:
                    raw == static_cast<std::uint8_t>(ra::core::MouseButtonId::Right) ||
                    raw == static_cast<std::uint8_t>(ra::core::MouseButtonId::Middle);
         }
-[[nodiscard]] DecodeResult<ProtocolMessage> decodeHandshake(ByteReader& reader) {
-    std::uint8_t rawRole = 0U;
-    std::uint16_t tokenLen = 0U;
-    if (!reader.readU8(rawRole) || !reader.readBe16(tokenLen)) {
-        return {ProtocolError::TruncatedPayload, {}};
-    }
-    if (!isValidRole(rawRole)) {
-        return {ProtocolError::InvalidEnumValue, {}};
-    }
-    const auto tokenSize = static_cast<std::size_t>(tokenLen);
-    if (tokenSize > kMaxTokenLength) {
-        return {ProtocolError::TokenTooLong, {}};
-    }
-    std::span<const std::uint8_t> tokenBytes{};
-    if (!reader.readBytes(tokenSize, tokenBytes)) {
-        return {ProtocolError::TruncatedPayload, {}};
-    }
-    if (!reader.empty()) {
-        return {ProtocolError::TrailingBytes, {}};
-    }
-    HandshakeMessage msg{
-        .role = static_cast<ClientRole>(rawRole),
-        .token = std::string(
-            reinterpret_cast<const char*>(tokenBytes.data()),
-            tokenBytes.size()),
-    };
-    return {ProtocolError::None, msg};
-}
 
-[[nodiscard]] DecodeResult<ProtocolMessage> decodeFrameUpdate(ByteReader& reader) {
-    FrameUpdateMessage msg{};
-    std::uint8_t rawCodec = 0U;
-    std::uint32_t dataLen = 0U;
-    if (!reader.readBe16(msg.screenWidth) ||
-        !reader.readBe16(msg.screenHeight) ||
-        !reader.readU8(rawCodec) ||
-        !reader.readBeI32(msg.update.dirtyRect.x) ||
-        !reader.readBeI32(msg.update.dirtyRect.y) ||
-        !reader.readBeI32(msg.update.dirtyRect.width) ||
-        !reader.readBeI32(msg.update.dirtyRect.height) ||
-        !reader.readBe32(dataLen)) {
-        return {ProtocolError::TruncatedPayload, {}};
-    }
-    if (!isValidCodec(rawCodec)) {
-        return {ProtocolError::InvalidEnumValue, {}};
-    }
-    msg.compression = static_cast<CompressionCodec>(rawCodec);
-
-    constexpr auto maxDim = static_cast<std::int32_t>(kMaxDimension);
-    const auto& r = msg.update.dirtyRect;
-    if (msg.screenWidth == 0U || msg.screenHeight == 0U ||
-        msg.screenWidth > kMaxDimension || msg.screenHeight > kMaxDimension ||
-        r.width < 0 || r.height < 0 || r.width > maxDim || r.height > maxDim) {
-        return {ProtocolError::InvalidDimensions, {}};
-    }
-
-    std::span<const std::uint8_t> pixelSpan{};
-    if (!reader.readBytes(static_cast<std::size_t>(dataLen), pixelSpan)) {
-        return {ProtocolError::TruncatedPayload, {}};
-    }
-    if (!reader.empty()) {
-        return {ProtocolError::TrailingBytes, {}};
-    }
-
-    if (msg.compression == CompressionCodec::None) {
-        const auto w = static_cast<std::size_t>(r.width);
-        const auto h = static_cast<std::size_t>(r.height);
-        if (pixelSpan.size() != w * h * 4U) {
-            return {ProtocolError::PixelBufferSizeMismatch, {}};
-        }
-    }
-
-    msg.update.pixelsBgra.assign(pixelSpan.begin(), pixelSpan.end());
-    return {ProtocolError::None, msg};
-}
-
-[[nodiscard]] DecodeResult<ProtocolMessage> decodeInputEvent(ByteReader& reader) {
-    std::uint8_t rawKind = 0U;
-    if (!reader.readU8(rawKind)) {
-        return {ProtocolError::TruncatedPayload, {}};
-    }
-    switch (static_cast<InputEventKind>(rawKind)) {
-        case InputEventKind::MouseMove: {
-            ra::core::MouseMove ev{};
-            if (!reader.readBeI32(ev.x) || !reader.readBeI32(ev.y)) {
+        [[nodiscard]] DecodeResult<ProtocolMessage> decodeHandshake(ByteReader &reader) {
+            std::uint8_t rawRole = 0U;
+            std::uint16_t tokenLen = 0U;
+            if (!reader.readU8(rawRole) || !reader.readBe16(tokenLen)) {
                 return {ProtocolError::TruncatedPayload, {}};
             }
-            if (!reader.empty()) {
-                return {ProtocolError::TrailingBytes, {}};
-            }
-            return {ProtocolError::None, InputEventMessage{.event = ev}};
-        }
-        case InputEventKind::MouseButton: {
-            std::uint8_t rawBtn = 0U;
-            bool pressed = false;
-            ProtocolError err = ProtocolError::None;
-            if (!reader.readU8(rawBtn)) {
-                return {ProtocolError::TruncatedPayload, {}};
-            }
-            if (!isValidMouseButtonId(rawBtn)) {
+            if (!isValidRole(rawRole)) {
                 return {ProtocolError::InvalidEnumValue, {}};
             }
-            if (!reader.readBool(pressed, err)) {
-                return {err, {}};
+            const auto tokenSize = static_cast<std::size_t>(tokenLen);
+            if (tokenSize > kMaxTokenLength) {
+                return {ProtocolError::TokenTooLong, {}};
             }
-            if (!reader.empty()) {
-                return {ProtocolError::TrailingBytes, {}};
-            }
-            ra::core::MouseButton ev{
-                .button = static_cast<ra::core::MouseButtonId>(rawBtn),
-                .pressed = pressed,
-            };
-            return {ProtocolError::None, InputEventMessage{.event = ev}};
-        }
-        case InputEventKind::KeyEvent: {
-            ra::core::KeyEvent ev{};
-            ProtocolError err = ProtocolError::None;
-            if (!reader.readBe32(ev.keyCode)) {
+            std::span<const std::uint8_t> tokenBytes{};
+            if (!reader.readBytes(tokenSize, tokenBytes)) {
                 return {ProtocolError::TruncatedPayload, {}};
             }
-            if (!reader.readBool(ev.pressed, err)) {
-                return {err, {}};
+            if (!reader.empty()) {
+                return {ProtocolError::TrailingBytes, {}};
+            }
+            HandshakeMessage msg{
+                .role = static_cast<ClientRole>(rawRole),
+                .token = std::string(
+                    reinterpret_cast<const char *>(tokenBytes.data()),
+                    tokenBytes.size()),
+            };
+            return {ProtocolError::None, msg};
+        }
+
+        [[nodiscard]] DecodeResult<ProtocolMessage> decodeFrameUpdate(ByteReader &reader) {
+            FrameUpdateMessage msg{};
+            std::uint8_t rawCodec = 0U;
+            std::uint32_t dataLen = 0U;
+            if (!reader.readBe16(msg.screenWidth) ||
+                !reader.readBe16(msg.screenHeight) ||
+                !reader.readU8(rawCodec) ||
+                !reader.readBeI32(msg.update.dirtyRect.x) ||
+                !reader.readBeI32(msg.update.dirtyRect.y) ||
+                !reader.readBeI32(msg.update.dirtyRect.width) ||
+                !reader.readBeI32(msg.update.dirtyRect.height) ||
+                !reader.readBe32(dataLen)) {
+                return {ProtocolError::TruncatedPayload, {}};
+            }
+            if (!isValidCodec(rawCodec)) {
+                return {ProtocolError::InvalidEnumValue, {}};
+            }
+            msg.compression = static_cast<CompressionCodec>(rawCodec);
+
+            constexpr auto maxDim = static_cast<std::int32_t>(kMaxDimension);
+            const auto &r = msg.update.dirtyRect;
+            if (msg.screenWidth == 0U || msg.screenHeight == 0U ||
+                msg.screenWidth > kMaxDimension || msg.screenHeight > kMaxDimension ||
+                r.width < 0 || r.height < 0 || r.width > maxDim || r.height > maxDim) {
+                return {ProtocolError::InvalidDimensions, {}};
+            }
+
+            std::span<const std::uint8_t> pixelSpan{};
+            if (!reader.readBytes(static_cast<std::size_t>(dataLen), pixelSpan)) {
+                return {ProtocolError::TruncatedPayload, {}};
             }
             if (!reader.empty()) {
                 return {ProtocolError::TrailingBytes, {}};
             }
-            return {ProtocolError::None, InputEventMessage{.event = ev}};
+
+            if (msg.compression == CompressionCodec::None) {
+                const auto w = static_cast<std::size_t>(r.width);
+                const auto h = static_cast<std::size_t>(r.height);
+                if (pixelSpan.size() != w * h * 4U) {
+                    return {ProtocolError::PixelBufferSizeMismatch, {}};
+                }
+            }
+
+            msg.update.pixelsBgra.assign(pixelSpan.begin(), pixelSpan.end());
+            return {ProtocolError::None, msg};
         }
-    }
-    return {ProtocolError::InvalidEnumValue, {}};
-}
 
-} // namespace
-ProtocolError serializeMessage(
-    const ProtocolMessage& message,
-    std::vector<std::uint8_t>& outFrameBytes) {
-    std::vector<std::uint8_t> payload;
-    ByteWriter writer(payload);
-    MessageType msgType = MessageType::Ping;
-    ProtocolError validationErr = ProtocolError::None;
+        [[nodiscard]] DecodeResult<ProtocolMessage> decodeInputEvent(ByteReader &reader) {
+            std::uint8_t rawKind = 0U;
+            if (!reader.readU8(rawKind)) {
+                return {ProtocolError::TruncatedPayload, {}};
+            }
+            switch (static_cast<InputEventKind>(rawKind)) {
+                case InputEventKind::MouseMove: {
+                    ra::core::MouseMove ev{};
+                    if (!reader.readBeI32(ev.x) || !reader.readBeI32(ev.y)) {
+                        return {ProtocolError::TruncatedPayload, {}};
+                    }
+                    if (!reader.empty()) {
+                        return {ProtocolError::TrailingBytes, {}};
+                    }
+                    return {ProtocolError::None, InputEventMessage{.event = ev}};
+                }
+                case InputEventKind::MouseButton: {
+                    std::uint8_t rawBtn = 0U;
+                    bool pressed = false;
+                    ProtocolError err = ProtocolError::None;
+                    if (!reader.readU8(rawBtn)) {
+                        return {ProtocolError::TruncatedPayload, {}};
+                    }
+                    if (!isValidMouseButtonId(rawBtn)) {
+                        return {ProtocolError::InvalidEnumValue, {}};
+                    }
+                    if (!reader.readBool(pressed, err)) {
+                        return {err, {}};
+                    }
+                    if (!reader.empty()) {
+                        return {ProtocolError::TrailingBytes, {}};
+                    }
+                    ra::core::MouseButton ev{
+                        .button = static_cast<ra::core::MouseButtonId>(rawBtn),
+                        .pressed = pressed,
+                    };
+                    return {ProtocolError::None, InputEventMessage{.event = ev}};
+                }
+                case InputEventKind::KeyEvent: {
+                    ra::core::KeyEvent ev{};
+                    ProtocolError err = ProtocolError::None;
+                    if (!reader.readBe32(ev.keyCode)) {
+                        return {ProtocolError::TruncatedPayload, {}};
+                    }
+                    if (!reader.readBool(ev.pressed, err)) {
+                        return {err, {}};
+                    }
+                    if (!reader.empty()) {
+                        return {ProtocolError::TrailingBytes, {}};
+                    }
+                    return {ProtocolError::None, InputEventMessage{.event = ev}};
+                }
+            }
+            return {ProtocolError::InvalidEnumValue, {}};
+        }
+    } // namespace
+    ProtocolError serializeMessage(
+        const ProtocolMessage &message,
+        std::vector<std::uint8_t> &outFrameBytes) {
+        std::vector<std::uint8_t> payload;
+        ByteWriter writer(payload);
+        MessageType msgType = MessageType::Ping;
+        ProtocolError validationErr = ProtocolError::None;
 
-    std::visit(
-        [&]<typename T0>(const T0& msg) {
-            using T = std::decay_t<T0>;
-            if constexpr (std::is_same_v<T, HandshakeMessage>) {
-                msgType = MessageType::Handshake;
-                if (!isValidRole(static_cast<std::uint8_t>(msg.role))) {
-                    validationErr = ProtocolError::InvalidEnumValue;
-                    return;
-                }
-                if (msg.token.size() > kMaxTokenLength) {
-                    validationErr = ProtocolError::TokenTooLong;
-                    return;
-                }
-                writer.writeU8(static_cast<std::uint8_t>(msg.role));
-                writer.writeBe16(static_cast<std::uint16_t>(msg.token.size()));
-                const auto tokenSpan = std::span<const std::uint8_t>(
-                    reinterpret_cast<const std::uint8_t*>(msg.token.data()),
-                    msg.token.size());
-                writer.writeBytes(tokenSpan);
-            } else if constexpr (std::is_same_v<T, FrameUpdateMessage>) {
-                msgType = MessageType::FrameUpdate;
-                if (!isValidCodec(static_cast<std::uint8_t>(msg.compression))) {
-                    validationErr = ProtocolError::InvalidEnumValue;
-                    return;
-                }
-                constexpr auto maxDim = static_cast<std::int32_t>(kMaxDimension);
-                const auto& r = msg.update.dirtyRect;
-                if (msg.screenWidth == 0U || msg.screenHeight == 0U ||
-                    msg.screenWidth > kMaxDimension || msg.screenHeight > kMaxDimension ||
-                    r.width < 0 || r.height < 0 || r.width > maxDim || r.height > maxDim) {
-                    validationErr = ProtocolError::InvalidDimensions;
-                    return;
-                }
-                if (msg.compression == CompressionCodec::None) {
-                    const auto w = static_cast<std::size_t>(r.width);
-                    const auto h = static_cast<std::size_t>(r.height);
-                    if (msg.update.pixelsBgra.size() != w * h * 4U) {
-                        validationErr = ProtocolError::PixelBufferSizeMismatch;
+        std::visit(
+            [&]<typename T0>(const T0 &msg) {
+                using T = std::decay_t<T0>;
+                if constexpr (std::is_same_v<T, HandshakeMessage>) {
+                    msgType = MessageType::Handshake;
+                    if (!isValidRole(static_cast<std::uint8_t>(msg.role))) {
+                        validationErr = ProtocolError::InvalidEnumValue;
                         return;
                     }
-                }
-                if (msg.update.pixelsBgra.size() > kMaxPayloadSize) {
-                    validationErr = ProtocolError::PayloadTooLarge;
-                    return;
-                }
-                writer.writeBe16(msg.screenWidth);
-                writer.writeBe16(msg.screenHeight);
-                writer.writeU8(static_cast<std::uint8_t>(msg.compression));
-                writer.writeBeI32(r.x);
-                writer.writeBeI32(r.y);
-                writer.writeBeI32(r.width);
-                writer.writeBeI32(r.height);
-                writer.writeBe32(static_cast<std::uint32_t>(msg.update.pixelsBgra.size()));
-                writer.writeBytes(msg.update.pixelsBgra);
-            } else if constexpr (std::is_same_v<T, InputEventMessage>) {
-                msgType = MessageType::InputEvent;
-                std::visit(
-                    [&](const auto& ev) {
-                        using E = std::decay_t<decltype(ev)>;
-                        if constexpr (std::is_same_v<E, ra::core::MouseMove>) {
-                            writer.writeU8(static_cast<std::uint8_t>(InputEventKind::MouseMove));
-                            writer.writeBeI32(ev.x);
-                            writer.writeBeI32(ev.y);
-                        } else if constexpr (std::is_same_v<E, ra::core::MouseButton>) {
-                            if (!isValidMouseButtonId(static_cast<std::uint8_t>(ev.button))) {
-                                validationErr = ProtocolError::InvalidEnumValue;
-                                return;
-                            }
-                            writer.writeU8(static_cast<std::uint8_t>(InputEventKind::MouseButton));
-                            writer.writeU8(static_cast<std::uint8_t>(ev.button));
-                            writer.writeBool(ev.pressed);
-                        } else if constexpr (std::is_same_v<E, ra::core::KeyEvent>) {
-                            writer.writeU8(static_cast<std::uint8_t>(InputEventKind::KeyEvent));
-                            writer.writeBe32(ev.keyCode);
-                            writer.writeBool(ev.pressed);
+                    if (msg.token.size() > kMaxTokenLength) {
+                        validationErr = ProtocolError::TokenTooLong;
+                        return;
+                    }
+                    writer.writeU8(static_cast<std::uint8_t>(msg.role));
+                    writer.writeBe16(static_cast<std::uint16_t>(msg.token.size()));
+                    const auto tokenSpan = std::span<const std::uint8_t>(
+                        reinterpret_cast<const std::uint8_t *>(msg.token.data()),
+                        msg.token.size());
+                    writer.writeBytes(tokenSpan);
+                } else if constexpr (std::is_same_v<T, FrameUpdateMessage>) {
+                    msgType = MessageType::FrameUpdate;
+                    if (!isValidCodec(static_cast<std::uint8_t>(msg.compression))) {
+                        validationErr = ProtocolError::InvalidEnumValue;
+                        return;
+                    }
+                    constexpr auto maxDim = static_cast<std::int32_t>(kMaxDimension);
+                    const auto &r = msg.update.dirtyRect;
+                    if (msg.screenWidth == 0U || msg.screenHeight == 0U ||
+                        msg.screenWidth > kMaxDimension || msg.screenHeight > kMaxDimension ||
+                        r.width < 0 || r.height < 0 || r.width > maxDim || r.height > maxDim) {
+                        validationErr = ProtocolError::InvalidDimensions;
+                        return;
+                    }
+                    if (msg.compression == CompressionCodec::None) {
+                        const auto w = static_cast<std::size_t>(r.width);
+                        const auto h = static_cast<std::size_t>(r.height);
+                        if (msg.update.pixelsBgra.size() != w * h * 4U) {
+                            validationErr = ProtocolError::PixelBufferSizeMismatch;
+                            return;
                         }
-                    },
-                    msg.event);
-            } else if constexpr (std::is_same_v<T, PingMessage>) {
-                msgType = MessageType::Ping;
-                writer.writeBe64(msg.nonce);
-            } else if constexpr (std::is_same_v<T, PongMessage>) {
-                msgType = MessageType::Pong;
-                writer.writeBe64(msg.nonce);
-            } else if constexpr (std::is_same_v<T, CloseSessionMessage>) {
-                msgType = MessageType::CloseSession;
-                writer.writeBe16(msg.reasonCode);
-            }
-        },
-        message);
+                    }
+                    if (msg.update.pixelsBgra.size() > kMaxPayloadSize) {
+                        validationErr = ProtocolError::PayloadTooLarge;
+                        return;
+                    }
+                    writer.writeBe16(msg.screenWidth);
+                    writer.writeBe16(msg.screenHeight);
+                    writer.writeU8(static_cast<std::uint8_t>(msg.compression));
+                    writer.writeBeI32(r.x);
+                    writer.writeBeI32(r.y);
+                    writer.writeBeI32(r.width);
+                    writer.writeBeI32(r.height);
+                    writer.writeBe32(static_cast<std::uint32_t>(msg.update.pixelsBgra.size()));
+                    writer.writeBytes(msg.update.pixelsBgra);
+                } else if constexpr (std::is_same_v<T, InputEventMessage>) {
+                    msgType = MessageType::InputEvent;
+                    std::visit(
+                        [&](const auto &ev) {
+                            using E = std::decay_t<decltype(ev)>;
+                            if constexpr (std::is_same_v<E, ra::core::MouseMove>) {
+                                writer.writeU8(static_cast<std::uint8_t>(InputEventKind::MouseMove));
+                                writer.writeBeI32(ev.x);
+                                writer.writeBeI32(ev.y);
+                            } else if constexpr (std::is_same_v<E, ra::core::MouseButton>) {
+                                if (!isValidMouseButtonId(static_cast<std::uint8_t>(ev.button))) {
+                                    validationErr = ProtocolError::InvalidEnumValue;
+                                    return;
+                                }
+                                writer.writeU8(static_cast<std::uint8_t>(InputEventKind::MouseButton));
+                                writer.writeU8(static_cast<std::uint8_t>(ev.button));
+                                writer.writeBool(ev.pressed);
+                            } else if constexpr (std::is_same_v<E, ra::core::KeyEvent>) {
+                                writer.writeU8(static_cast<std::uint8_t>(InputEventKind::KeyEvent));
+                                writer.writeBe32(ev.keyCode);
+                                writer.writeBool(ev.pressed);
+                            }
+                        },
+                        msg.event);
+                } else if constexpr (std::is_same_v<T, PingMessage>) {
+                    msgType = MessageType::Ping;
+                    writer.writeBe64(msg.nonce);
+                } else if constexpr (std::is_same_v<T, PongMessage>) {
+                    msgType = MessageType::Pong;
+                    writer.writeBe64(msg.nonce);
+                } else if constexpr (std::is_same_v<T, CloseSessionMessage>) {
+                    msgType = MessageType::CloseSession;
+                    writer.writeBe16(msg.reasonCode);
+                }
+            },
+            message);
 
-    if (validationErr != ProtocolError::None) {
-        return validationErr;
+        if (validationErr != ProtocolError::None) {
+            return validationErr;
+        }
+        return encodeFrame(msgType, payload, outFrameBytes);
     }
-    return encodeFrame(msgType, payload, outFrameBytes);
-}
-    DecodeResult<ProtocolMessage> deserializeMessage(const FrameView& frame) {
+
+    DecodeResult<ProtocolMessage> deserializeMessage(const FrameView &frame) {
         ByteReader reader(frame.payload);
 
         switch (frame.header.type) {
@@ -452,5 +457,4 @@ ProtocolError serializeMessage(
 
         return {ProtocolError::UnknownMessageType, {}};
     }
-
 } // namespace ra::proto

@@ -11,7 +11,6 @@
 #include "ra/proto/frame.hpp"
 
 namespace ra::proto {
-
     inline constexpr std::size_t kMaxTokenLength = 128U;
     inline constexpr std::uint16_t kMaxDimension = 16384U;
 
@@ -62,7 +61,7 @@ namespace ra::proto {
         PongMessage,
         CloseSessionMessage>;
 
-    template <typename T>
+    template<typename T>
     struct DecodeResult {
         ProtocolError error{ProtocolError::None};
         T value{};
@@ -73,10 +72,9 @@ namespace ra::proto {
     };
 
     [[nodiscard]] ProtocolError serializeMessage(
-        const ProtocolMessage& message,
-        std::vector<std::uint8_t>& outFrameBytes);
+        const ProtocolMessage &message,
+        std::vector<std::uint8_t> &outFrameBytes);
 
     [[nodiscard]] DecodeResult<ProtocolMessage> deserializeMessage(
-        const FrameView& frame);
-
+        const FrameView &frame);
 } // namespace ra::proto

@@ -15,7 +15,7 @@ target_link_libraries(ra_proto
         ra_compiler_flags
 )
 
-if(BUILD_TESTING)
+if (BUILD_TESTING)
     add_executable(ra_proto_tests
             tests/proto_tests.cpp
     )
@@ -25,4 +25,4 @@ if(BUILD_TESTING)
             ra_compiler_flags
     )
     add_test(NAME ra_proto_tests COMMAND ra_proto_tests)
-endif()
+endif ()

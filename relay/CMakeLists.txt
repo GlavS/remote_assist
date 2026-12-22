@@ -39,7 +39,7 @@ target_link_libraries(ra_relay
         ra_compiler_flags
 )
 
-if(BUILD_TESTING)
+if (BUILD_TESTING)
     add_executable(ra_relay_tests
             tests/relay_tests.cpp
     )
@@ -51,4 +51,4 @@ if(BUILD_TESTING)
     )
 
     add_test(NAME ra_relay_tests COMMAND ra_relay_tests)
-endif()
+endif ()

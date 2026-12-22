@@ -6,7 +6,6 @@
 #include <vector>
 
 namespace ra::proto {
-
     inline constexpr std::uint16_t kFrameMagic = 0x5241U; // "RA"
     inline constexpr std::uint8_t kProtocolVersion = 1U;
     inline constexpr std::size_t kFrameHeaderSize = 8U;
@@ -65,9 +64,8 @@ namespace ra::proto {
     [[nodiscard]] ProtocolError encodeFrame(
         MessageType type,
         std::span<const std::uint8_t> payload,
-        std::vector<std::uint8_t>& outBuffer);
+        std::vector<std::uint8_t> &outBuffer);
 
     [[nodiscard]] DecodeFrameResult tryDecodeFrame(
         std::span<const std::uint8_t> input) noexcept;
-
 } // namespace ra::proto
