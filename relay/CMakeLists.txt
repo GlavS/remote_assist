@@ -51,4 +51,28 @@ if (BUILD_TESTING)
     )
 
     add_test(NAME ra_relay_tests COMMAND ra_relay_tests)
+
+    add_executable(ra_token_http_tests
+            tests/token_http_tests.cpp
+    )
+
+    target_link_libraries(ra_token_http_tests
+            PRIVATE
+            ra::relay_lib
+            ra_compiler_flags
+    )
+
+    add_test(NAME ra_token_http_tests COMMAND ra_token_http_tests)
+
+    add_executable(ra_relay_edge_tests
+            tests/relay_edge_tests.cpp
+    )
+
+    target_link_libraries(ra_relay_edge_tests
+            PRIVATE
+            ra::relay_lib
+            ra_compiler_flags
+    )
+
+    add_test(NAME ra_relay_edge_tests COMMAND ra_relay_edge_tests)
 endif ()
