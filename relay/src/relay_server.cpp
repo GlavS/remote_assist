@@ -7,11 +7,15 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/write.hpp>
+#if RA_ENABLE_TLS
+#include <boost/asio/ssl/stream.hpp>
+#endif
 #include <boost/system/error_code.hpp>
 
 #include <array>
 #include <deque>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,7 +36,14 @@ namespace ra::relay {
             }
             return raw;
         }
+
+        std::string extractRemoteIp(const tcp::socket &sock) noexcept {
+            boost::system::error_code ec;
+            const auto ep = sock.remote_endpoint(ec);
+            return ec ? std::string{"unknown"} : ep.address().to_string();
+        }
     } // namespace
+
     class RelaySession : public std::enable_shared_from_this<RelaySession> {
     public:
         RelaySession(
@@ -42,12 +53,27 @@ namespace ra::relay {
             net::strand<net::io_context::executor_type> strand)
             : server_(server),
               id_(id),
-              socket_(std::move(socket)),
+              remoteIp_(extractRemoteIp(socket)),
               strand_(std::move(strand)),
-              handshakeTimer_(socket_.get_executor()) {
+              handshakeTimer_(socket.get_executor()) {
+#if RA_ENABLE_TLS
+            if (server_.sslContext_ != nullptr) {
+                tlsStream_ = std::make_unique<net::ssl::stream<tcp::socket> >(
+                    std::move(socket), *server_.sslContext_);
+            } else {
+                plainSocket_.emplace(std::move(socket));
+            }
+#else
+            plainSocket_.emplace(std::move(socket));
+#endif
         }
 
         void start() {
+            if (server_.failedHandshakeLimiter_.isBlocked(remoteIp_)) {
+                forceClose();
+                return;
+            }
+
             auto self = shared_from_this();
             handshakeTimer_.expires_after(server_.config_.handshakeTimeout);
             handshakeTimer_.async_wait(
@@ -59,6 +85,26 @@ namespace ra::relay {
                         }
                     }));
 
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                tlsStream_->async_handshake(
+                    net::ssl::stream_base::server,
+                    net::bind_executor(
+                        strand_,
+                        [self](const boost::system::error_code &ec) {
+                            if (self->closed_) {
+                                return;
+                            }
+                            if (ec) {
+                                self->server_.failedHandshakeLimiter_.recordEvent(self->remoteIp_);
+                                self->forceClose();
+                                return;
+                            }
+                            self->doRead();
+                        }));
+                return;
+            }
+#endif
             doRead();
         }
 
@@ -120,8 +166,16 @@ namespace ra::relay {
             handshakeTimer_.cancel();
 
             boost::system::error_code ignored;
-            socket_.shutdown(tcp::socket::shutdown_both, ignored);
-            socket_.close(ignored);
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                tlsStream_->lowest_layer().shutdown(tcp::socket::shutdown_both, ignored);
+                tlsStream_->lowest_layer().close(ignored);
+            } else
+#endif
+            if (plainSocket_.has_value()) {
+                plainSocket_->shutdown(tcp::socket::shutdown_both, ignored);
+                plainSocket_->close(ignored);
+            }
 
             const std::string tokenCopy = token_;
             const std::optional<SessionId> peerCopy = peerId_;
@@ -148,13 +202,18 @@ namespace ra::relay {
             }
 
             auto self = shared_from_this();
-            socket_.async_read_some(
-                net::buffer(readScratch_),
-                net::bind_executor(
-                    strand_,
-                    [self](const boost::system::error_code &ec, std::size_t bytesRead) {
-                        self->onRead(ec, bytesRead);
-                    }));
+            auto handler = net::bind_executor(
+                strand_,
+                [self](const boost::system::error_code &ec, std::size_t bytesRead) {
+                    self->onRead(ec, bytesRead);
+                });
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                tlsStream_->async_read_some(net::buffer(readScratch_), std::move(handler));
+                return;
+            }
+#endif
+            plainSocket_->async_read_some(net::buffer(readScratch_), std::move(handler));
         }
 
         void onRead(const boost::system::error_code &ec, std::size_t bytesRead) {
@@ -199,12 +258,16 @@ namespace ra::relay {
                     break;
                 }
                 if (decoded.status == proto::DecodeFrameStatus::Error) {
+                    if (!handshakeCompleted_) {
+                        server_.failedHandshakeLimiter_.recordEvent(remoteIp_);
+                    }
                     return false;
                 }
 
                 const std::size_t frameTotalSize = decoded.bytesConsumed;
                 if (!handshakeCompleted_) {
                     if (!handleHandshake(decoded.frame)) {
+                        server_.failedHandshakeLimiter_.recordEvent(remoteIp_);
                         return false;
                     }
                 } else {
@@ -295,26 +358,35 @@ namespace ra::relay {
 
             auto self = shared_from_this();
             SharedBytes current = writeQueue_.front();
-            net::async_write(
-                socket_,
-                net::buffer(*current),
-                net::bind_executor(
-                    strand_,
-                    [self](const boost::system::error_code &ec, std::size_t) {
-                        if (ec) {
-                            self->forceClose();
-                            return;
-                        }
-                        if (!self->writeQueue_.empty()) {
-                            self->writeQueue_.pop_front();
-                        }
-                        self->doWrite();
-                    }));
+            auto handler = net::bind_executor(
+                strand_,
+                [self](const boost::system::error_code &ec, std::size_t) {
+                    if (ec) {
+                        self->forceClose();
+                        return;
+                    }
+                    if (!self->writeQueue_.empty()) {
+                        self->writeQueue_.pop_front();
+                    }
+                    self->doWrite();
+                });
+
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                net::async_write(*tlsStream_, net::buffer(*current), std::move(handler));
+                return;
+            }
+#endif
+            net::async_write(*plainSocket_, net::buffer(*current), std::move(handler));
         }
 
         RelayServer &server_;
         SessionId id_{0U};
-        tcp::socket socket_;
+        std::string remoteIp_{};
+        std::optional<tcp::socket> plainSocket_{};
+#if RA_ENABLE_TLS
+        std::unique_ptr<net::ssl::stream<tcp::socket> > tlsStream_{};
+#endif
         net::strand<net::io_context::executor_type> strand_;
         net::steady_timer handshakeTimer_;
 
@@ -338,7 +410,27 @@ namespace ra::relay {
           strand_(net::make_strand(io)),
           registry_(registry),
           config_(std::move(config)),
+          failedHandshakeLimiter_(
+              config_.maxFailedHandshakesPerIp,
+              config_.failedHandshakeWindow),
           acceptor_(io) {
+        if (config_.useTls) {
+#if RA_ENABLE_TLS
+            sslContext_ = std::make_unique<net::ssl::context>(net::ssl::context::tlsv12_server);
+            sslContext_->set_options(
+                net::ssl::context::default_workarounds |
+                net::ssl::context::no_sslv2 |
+                net::ssl::context::no_sslv3 |
+                net::ssl::context::no_tlsv1 |
+                net::ssl::context::no_tlsv1_1 |
+                net::ssl::context::single_dh_use);
+            sslContext_->use_certificate_chain_file(config_.tlsCertFile);
+            sslContext_->use_private_key_file(config_.tlsKeyFile, net::ssl::context::pem);
+#else
+            throw std::runtime_error("RelayServer built with RA_ENABLE_TLS=OFF");
+#endif
+        }
+
         const auto address = net::ip::make_address(config_.bindAddress);
         const tcp::endpoint endpoint(address, config_.port);
         acceptor_.open(endpoint.protocol());

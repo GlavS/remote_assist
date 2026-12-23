@@ -1,0 +1,29 @@
+[Unit]
+Description=Remote Assist TLS Relay Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=remoteassist
+Group=remoteassist
+ExecStart=/opt/remote-assist/bin/ra_relay \
+    --bind 0.0.0.0 \
+    --port 7443 \
+    --http-bind 127.0.0.1 \
+    --http-port 8080 \
+    --tls-cert /etc/letsencrypt/live/https://example.com \
+    --tls-key /etc/letsencrypt/live/https://example.com
+Restart=on-failure
+RestartSec=3s
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

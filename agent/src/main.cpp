@@ -6,8 +6,11 @@
 #include <deque>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -16,6 +19,10 @@
 #include <vector>
 
 #include <boost/asio.hpp>
+#if RA_ENABLE_TLS
+#include <boost/asio/ssl.hpp>
+#include <openssl/ssl.h>
+#endif
 
 #include "ra/agent/launch_config.hpp"
 #include "ra/core/dirty_region.hpp"
@@ -49,12 +56,27 @@ namespace {
                     ra::core::IScreenCapturer &capturer,
                     ra::core::IInputInjector &injector)
             : io_(io),
-              socket_(std::move(socket)),
+              plainSocket_(std::move(socket)),
               token_(std::move(token)),
               capturer_(capturer),
               injector_(injector),
               shadow_(initialWidth(capturer), initialHeight(capturer)) {
         }
+
+#if RA_ENABLE_TLS
+        AgentClient(asio::io_context &io,
+                    std::unique_ptr<asio::ssl::stream<tcp::socket> > tlsStream,
+                    std::string token,
+                    ra::core::IScreenCapturer &capturer,
+                    ra::core::IInputInjector &injector)
+            : io_(io),
+              tlsStream_(std::move(tlsStream)),
+              token_(std::move(token)),
+              capturer_(capturer),
+              injector_(injector),
+              shadow_(initialWidth(capturer), initialHeight(capturer)) {
+        }
+#endif
 
         ~AgentClient() {
             stopCaptureThread();
@@ -207,47 +229,65 @@ namespace {
                 return;
             }
 
+            auto handler = [this](const boost::system::error_code &ec,
+                                  std::size_t /*bytesTransferred*/) {
+                if (ec) {
+                    closeSocket();
+                    return;
+                }
+                const bool finishedFrame = writeQueue_.front().isFrame;
+                writeQueue_.pop_front();
+                if (finishedFrame) {
+                    frameInFlight_ = false;
+                    if (!closing_) {
+                        pumpNextCoalescedFrame();
+                    }
+                }
+                doWrite();
+            };
+
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                asio::async_write(
+                    *tlsStream_,
+                    asio::buffer(writeQueue_.front().bytes),
+                    std::move(handler));
+                return;
+            }
+#endif
             asio::async_write(
-                socket_,
+                *plainSocket_,
                 asio::buffer(writeQueue_.front().bytes),
-                [this](const boost::system::error_code &ec, std::size_t /*bytesTransferred*/) {
-                    if (ec) {
-                        closeSocket();
-                        return;
-                    }
-                    const bool finishedFrame = writeQueue_.front().isFrame;
-                    writeQueue_.pop_front();
-                    if (finishedFrame) {
-                        frameInFlight_ = false;
-                        if (!closing_) {
-                            pumpNextCoalescedFrame();
-                        }
-                    }
-                    doWrite();
-                });
+                std::move(handler));
         }
 
         void doRead() {
-            socket_.async_read_some(
-                asio::buffer(readChunk_),
-                [this](const boost::system::error_code &ec, std::size_t bytesRead) {
-                    if (ec) {
-                        closeSocket();
-                        return;
-                    }
-                    if (inbound_.size() + bytesRead > kMaxInboundBuffer) {
-                        closeSocket();
-                        return;
-                    }
-                    inbound_.insert(inbound_.end(),
-                                    readChunk_.begin(),
-                                    readChunk_.begin() + static_cast<std::ptrdiff_t>(bytesRead));
-                    if (!processInbound()) {
-                        closeSocket();
-                        return;
-                    }
-                    doRead();
-                });
+            auto handler = [this](const boost::system::error_code &ec, std::size_t bytesRead) {
+                if (ec) {
+                    closeSocket();
+                    return;
+                }
+                if (inbound_.size() + bytesRead > kMaxInboundBuffer) {
+                    closeSocket();
+                    return;
+                }
+                inbound_.insert(inbound_.end(),
+                                readChunk_.begin(),
+                                readChunk_.begin() + static_cast<std::ptrdiff_t>(bytesRead));
+                if (!processInbound()) {
+                    closeSocket();
+                    return;
+                }
+                doRead();
+            };
+
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                tlsStream_->async_read_some(asio::buffer(readChunk_), std::move(handler));
+                return;
+            }
+#endif
+            plainSocket_->async_read_some(asio::buffer(readChunk_), std::move(handler));
         }
 
         [[nodiscard]] bool processInbound() {
@@ -292,12 +332,24 @@ namespace {
             closing_ = true;
             stopCapture_.store(true);
             boost::system::error_code ignored{};
-            socket_.shutdown(tcp::socket::shutdown_both, ignored);
-            socket_.close(ignored);
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                tlsStream_->lowest_layer().shutdown(tcp::socket::shutdown_both, ignored);
+                tlsStream_->lowest_layer().close(ignored);
+                return;
+            }
+#endif
+            if (plainSocket_.has_value()) {
+                plainSocket_->shutdown(tcp::socket::shutdown_both, ignored);
+                plainSocket_->close(ignored);
+            }
         }
 
         asio::io_context &io_;
-        tcp::socket socket_;
+        std::optional<tcp::socket> plainSocket_{};
+#if RA_ENABLE_TLS
+        std::unique_ptr<asio::ssl::stream<tcp::socket> > tlsStream_{};
+#endif
         std::string token_;
         ra::core::IScreenCapturer &capturer_;
         ra::core::IInputInjector &injector_;
@@ -319,6 +371,7 @@ namespace {
         bool closeAfterWrite_{false};
     };
 } // namespace
+
 int main(int argc, char *argv[]) {
     std::vector<std::string_view> argViews;
     argViews.reserve(static_cast<std::size_t>(argc > 1 ? argc - 1 : 0));
@@ -328,7 +381,8 @@ int main(int argc, char *argv[]) {
 
     const auto parsed = ra::agent::parseLaunchArgs(argViews);
     if (!parsed.ok()) {
-        std::cerr << "Usage: ra_agent --token XXX-XXX-XXX [--host 127.0.0.1] [--port 7443]\n"
+        std::cerr << "Usage: ra_agent --token XXX-XXX-XXX [--host 127.0.0.1] [--port 7443] "
+                << "[--tls-ca ca.pem] [--insecure-plain]\n"
                 << "   or: ra_agent \"remotehelper://start?token=XXX-XXX-XXX\"\n";
         return 1;
     }
@@ -351,17 +405,52 @@ int main(int argc, char *argv[]) {
         ra::agent::MockInputInjector injector{pointerState};
 #endif
 
-        AgentClient client{io, std::move(socket), options.token, capturer, injector};
+#if RA_ENABLE_TLS
+        asio::ssl::context sslCtx{asio::ssl::context::tlsv12_client};
+        std::unique_ptr<AgentClient> client{};
+        if (!options.insecurePlain) {
+            sslCtx.set_options(
+                asio::ssl::context::default_workarounds |
+                asio::ssl::context::no_sslv2 |
+                asio::ssl::context::no_sslv3 |
+                asio::ssl::context::no_tlsv1 |
+                asio::ssl::context::no_tlsv1_1);
+            if (!options.tlsCaFile.empty()) {
+                sslCtx.load_verify_file(options.tlsCaFile);
+            } else {
+                sslCtx.set_default_verify_paths();
+            }
+            sslCtx.set_verify_mode(asio::ssl::verify_peer);
+            sslCtx.set_verify_callback(asio::ssl::host_name_verification(options.host));
+
+            auto tlsStream = std::make_unique<asio::ssl::stream<tcp::socket> >(
+                std::move(socket), sslCtx);
+            SSL_set_tlsext_host_name(tlsStream->native_handle(), options.host.c_str());
+            tlsStream->handshake(asio::ssl::stream_base::client);
+            client = std::make_unique<AgentClient>(
+                io, std::move(tlsStream), options.token, capturer, injector);
+        } else {
+            client = std::make_unique<AgentClient>(
+                io, std::move(socket), options.token, capturer, injector);
+        }
+#else
+        if (!options.insecurePlain) {
+            throw std::runtime_error("ra_agent built with RA_ENABLE_TLS=OFF");
+        }
+        auto client = std::make_unique<AgentClient>(
+            io, std::move(socket), options.token, capturer, injector);
+#endif
 
         asio::signal_set signals{io, SIGINT, SIGTERM};
         signals.async_wait([&client](const boost::system::error_code &ec, int /*sig*/) {
             if (!ec) {
-                client.requestGracefulStop();
+                client->requestGracefulStop();
             }
         });
 
-        client.start();
-        std::cout << "[agent] Connected to " << options.host << ':' << options.port
+        client->start();
+        std::cout << "[agent] Connected (" << (options.insecurePlain ? "PLAIN" : "TLS")
+                << ") to " << options.host << ':' << options.port
                 << " with token " << options.token << '\n';
         io.run();
         return 0;

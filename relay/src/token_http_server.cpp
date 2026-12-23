@@ -1,9 +1,11 @@
 #include "ra/relay/token_http_server.hpp"
 
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/read_until.hpp>
 #include <boost/asio/streambuf.hpp>
 #include <boost/asio/write.hpp>
+#include <boost/system/error_code.hpp>
 
 #include <istream>
 #include <memory>
@@ -46,9 +48,13 @@ namespace ra::relay {
 
         class HttpConnection : public std::enable_shared_from_this<HttpConnection> {
         public:
-            HttpConnection(tcp::socket socket, SessionRegistry &registry)
+            HttpConnection(
+                tcp::socket socket,
+                SessionRegistry &registry,
+                RateLimiter &limiter)
                 : socket_(std::move(socket)),
-                  registry_(registry) {
+                  registry_(registry),
+                  limiter_(limiter) {
             }
 
             void start() {
@@ -73,19 +79,32 @@ namespace ra::relay {
                 std::string version;
                 in >> method >> target >> version;
 
+                boost::system::error_code epEc;
+                const auto remoteEp = socket_.remote_endpoint(epEc);
+                const std::string clientIp =
+                        epEc ? std::string{"unknown"} : remoteEp.address().to_string();
+
                 std::string response;
-                if (method == "POST" && target == "/api/token") {
-                    const std::string token = registry_.issueToken();
-                    response = buildHttpResponse(
-                        "200 OK",
-                        "application/json; charset=utf-8",
-                        R"({"token":")" + token + "\"}");
-                } else if (method == "GET" && target == "/") {
-                    const std::string token = registry_.issueToken();
-                    response = buildHttpResponse(
-                        "200 OK",
-                        "text/html; charset=utf-8",
-                        buildLandingHtml(token));
+                if ((method == "POST" && target == "/api/token") ||
+                    (method == "GET" && target == "/")) {
+                    if (!limiter_.allow(clientIp)) {
+                        response = buildHttpResponse(
+                            "429 Too Many Requests",
+                            "text/plain; charset=utf-8",
+                            "Too Many Requests\n");
+                    } else if (method == "POST") {
+                        const std::string token = registry_.issueToken();
+                        response = buildHttpResponse(
+                            "200 OK",
+                            "application/json; charset=utf-8",
+                            R"({"token":")" + token + "\"}");
+                    } else {
+                        const std::string token = registry_.issueToken();
+                        response = buildHttpResponse(
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            buildLandingHtml(token));
+                    }
                 } else {
                     response = buildHttpResponse(
                         "404 Not Found",
@@ -98,7 +117,7 @@ namespace ra::relay {
                 net::async_write(
                     socket_,
                     net::buffer(*payload),
-                    [self](const boost::system::error_code &, std::size_t) {
+                    [self, payload](const boost::system::error_code &, std::size_t) {
                         boost::system::error_code ignored;
                         self->socket_.shutdown(tcp::socket::shutdown_both, ignored);
                         self->socket_.close(ignored);
@@ -107,10 +126,10 @@ namespace ra::relay {
 
             tcp::socket socket_;
             SessionRegistry &registry_;
+            RateLimiter &limiter_;
             net::streambuf requestBuf_{8192U};
         };
     } // namespace
-
     TokenHttpServer::TokenHttpServer(
         net::io_context &io,
         SessionRegistry &registry,
@@ -157,7 +176,9 @@ namespace ra::relay {
                     return;
                 }
                 if (!ec) {
-                    std::make_shared<HttpConnection>(std::move(socket), registry_)->start();
+                    std::make_shared<HttpConnection>(
+                                std::move(socket), registry_, tokenLimiter_)
+                            ->start();
                 }
                 doAccept();
             });

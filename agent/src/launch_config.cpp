@@ -155,6 +155,10 @@ namespace ra::agent {
                     return {.error = LaunchParseError::InvalidToken, .config = {}};
                 }
                 cfg.token = std::string{val};
+            } else if (arg == "--tls-ca" && i + 1U < args.size()) {
+                cfg.tlsCaFile = std::string{args[++i]};
+            } else if (arg == "--insecure-plain") {
+                cfg.insecurePlain = true;
             } else {
                 return {.error = LaunchParseError::InvalidArgument, .config = {}};
             }

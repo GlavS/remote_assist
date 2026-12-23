@@ -10,6 +10,8 @@ namespace ra::agent {
         std::string host{"127.0.0.1"};
         std::string port{"7443"};
         std::string token{};
+        std::string tlsCaFile{};
+        bool insecurePlain{false};
     };
 
     enum class LaunchParseError : std::uint8_t {

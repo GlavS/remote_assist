@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -19,6 +20,10 @@
 #include <vector>
 
 #include <boost/asio.hpp>
+#if RA_ENABLE_TLS
+#include <boost/asio/ssl.hpp>
+#include <openssl/ssl.h>
+#endif
 
 #include "ra/core/input_injector.hpp"
 #include "ra/core/lz4_codec.hpp"
@@ -68,7 +73,6 @@ namespace {
         }
 
         SdlSessionGuard(const SdlSessionGuard &) = delete;
-
         SdlSessionGuard &operator=(const SdlSessionGuard &) = delete;
     };
 
@@ -80,6 +84,8 @@ namespace {
         std::string host{"127.0.0.1"};
         std::string port{"7443"};
         std::string token{};
+        std::string tlsCaFile{};
+        bool insecurePlain{false};
     };
 
     [[nodiscard]] bool parseArgs(int argc, char *argv[], CliOptions &out) {
@@ -91,6 +97,10 @@ namespace {
                 out.port = argv[++i];
             } else if (arg == "--token" && i + 1 < argc) {
                 out.token = argv[++i];
+            } else if (arg == "--tls-ca" && i + 1 < argc) {
+                out.tlsCaFile = argv[++i];
+            } else if (arg == "--insecure-plain") {
+                out.insecurePlain = true;
             } else {
                 return false;
             }
@@ -117,20 +127,23 @@ namespace {
             return out;
         }
     };
-
     class ViewerNetworkClient final {
     public:
         static constexpr std::size_t kMaxInboundBuffer =
-                ra::proto::kFrameHeaderSize + ra::proto::kMaxPayloadSize;
+            ra::proto::kFrameHeaderSize + ra::proto::kMaxPayloadSize;
         static constexpr std::size_t kMaxOutboundQueue = 32U;
 
         ViewerNetworkClient(std::string host,
                             std::string port,
                             std::string token,
+                            std::string tlsCaFile,
+                            bool insecurePlain,
                             SharedFrameQueue &frameQueue)
             : host_(std::move(host)),
               port_(std::move(port)),
               token_(std::move(token)),
+              tlsCaFile_(std::move(tlsCaFile)),
+              insecurePlain_(insecurePlain),
               frameQueue_(frameQueue) {
         }
 
@@ -197,9 +210,42 @@ namespace {
         void run() {
             try {
                 tcp::resolver resolver{io_};
-                socket_ = std::make_unique<tcp::socket>(io_);
-                asio::connect(*socket_, resolver.resolve(host_, port_));
-                socket_->set_option(tcp::no_delay{true});
+                tcp::socket socket{io_};
+                asio::connect(socket, resolver.resolve(host_, port_));
+                socket.set_option(tcp::no_delay{true});
+
+#if RA_ENABLE_TLS
+                if (!insecurePlain_) {
+                    sslContext_ = std::make_unique<asio::ssl::context>(
+                        asio::ssl::context::tlsv12_client);
+                    sslContext_->set_options(
+                        asio::ssl::context::default_workarounds |
+                        asio::ssl::context::no_sslv2 |
+                        asio::ssl::context::no_sslv3 |
+                        asio::ssl::context::no_tlsv1 |
+                        asio::ssl::context::no_tlsv1_1);
+                    if (!tlsCaFile_.empty()) {
+                        sslContext_->load_verify_file(tlsCaFile_);
+                    } else {
+                        sslContext_->set_default_verify_paths();
+                    }
+                    sslContext_->set_verify_mode(asio::ssl::verify_peer);
+                    sslContext_->set_verify_callback(
+                        asio::ssl::host_name_verification(host_));
+
+                    tlsStream_ = std::make_unique<asio::ssl::stream<tcp::socket>>(
+                        std::move(socket), *sslContext_);
+                    SSL_set_tlsext_host_name(tlsStream_->native_handle(), host_.c_str());
+                    tlsStream_->handshake(asio::ssl::stream_base::client);
+                } else {
+                    plainSocket_.emplace(std::move(socket));
+                }
+#else
+                if (!insecurePlain_) {
+                    throw std::runtime_error("ra_viewer built with RA_ENABLE_TLS=OFF");
+                }
+                plainSocket_.emplace(std::move(socket));
+#endif
 
                 ra::proto::HandshakeMessage handshake{};
                 handshake.role = ra::proto::ClientRole::Viewer;
@@ -219,9 +265,17 @@ namespace {
             }
             disconnected_.store(true);
         }
+        [[nodiscard]] bool isTransportOpen() const noexcept {
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                return tlsStream_->lowest_layer().is_open();
+            }
+#endif
+            return plainSocket_.has_value() && plainSocket_->is_open();
+        }
 
         void enqueueRaw(std::vector<std::uint8_t> bytes) {
-            if (socket_ == nullptr || !socket_->is_open()) {
+            if (!isTransportOpen()) {
                 return;
             }
             const bool idle = writeQueue_.empty();
@@ -232,53 +286,71 @@ namespace {
         }
 
         void doWrite() {
-            if (socket_ == nullptr || writeQueue_.empty()) {
+            if (!isTransportOpen() || writeQueue_.empty()) {
                 if (closeAfterWrite_) {
                     closeSocket();
                 }
                 return;
             }
+            auto handler = [this](const boost::system::error_code &ec,
+                                  std::size_t /*bytesTransferred*/) {
+                if (ec) {
+                    std::cerr << "[viewer] Write error: " << ec.message() << '\n';
+                    closeSocket();
+                    return;
+                }
+                writeQueue_.pop_front();
+                doWrite();
+            };
+
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                asio::async_write(
+                    *tlsStream_,
+                    asio::buffer(writeQueue_.front()),
+                    std::move(handler));
+                return;
+            }
+#endif
             asio::async_write(
-                *socket_,
+                *plainSocket_,
                 asio::buffer(writeQueue_.front()),
-                [this](const boost::system::error_code &ec,
-                       std::size_t /*bytesTransferred*/) {
-                    if (ec) {
-                        std::cerr << "[viewer] Write error: " << ec.message() << '\n';
-                        closeSocket();
-                        return;
-                    }
-                    writeQueue_.pop_front();
-                    doWrite();
-                });
+                std::move(handler));
         }
 
         void doRead() {
-            if (socket_ == nullptr) {
+            if (!isTransportOpen()) {
                 return;
             }
-            socket_->async_read_some(
-                asio::buffer(readChunk_),
-                [this](const boost::system::error_code &ec, std::size_t bytesRead) {
-                    if (ec) {
-                        std::cerr << "[viewer] Read error: " << ec.message() << '\n';
-                        closeSocket();
-                        return;
-                    }
-                    if (inbound_.size() + bytesRead > kMaxInboundBuffer) {
-                        closeSocket();
-                        return;
-                    }
-                    inbound_.insert(
-                        inbound_.end(),
-                        readChunk_.begin(),
-                        readChunk_.begin() + static_cast<std::ptrdiff_t>(bytesRead));
-                    if (!processInbound()) {
-                        closeSocket();
-                        return;
-                    }
-                    doRead();
-                });
+            auto handler = [this](const boost::system::error_code &ec,
+                                  std::size_t bytesRead) {
+                if (ec) {
+                    std::cerr << "[viewer] Read error: " << ec.message() << '\n';
+                    closeSocket();
+                    return;
+                }
+                if (inbound_.size() + bytesRead > kMaxInboundBuffer) {
+                    closeSocket();
+                    return;
+                }
+                inbound_.insert(
+                    inbound_.end(),
+                    readChunk_.begin(),
+                    readChunk_.begin() + static_cast<std::ptrdiff_t>(bytesRead));
+                if (!processInbound()) {
+                    closeSocket();
+                    return;
+                }
+                doRead();
+            };
+
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                tlsStream_->async_read_some(asio::buffer(readChunk_), std::move(handler));
+                return;
+            }
+#endif
+            plainSocket_->async_read_some(asio::buffer(readChunk_), std::move(handler));
         }
 
         [[nodiscard]] bool processInbound() {
@@ -300,7 +372,7 @@ namespace {
                 auto parsed = ra::proto::deserializeMessage(decoded.frame);
                 if (parsed.error != ra::proto::ProtocolError::None) {
                     std::cerr << "[viewer] Message deserialize error: "
-                            << static_cast<unsigned>(parsed.error) << '\n';
+                              << static_cast<unsigned>(parsed.error) << '\n';
                     return false;
                 }
 
@@ -320,7 +392,7 @@ namespace {
                         }
                     }
                 } else if (std::holds_alternative<ra::proto::PingMessage>(
-                    parsed.value)) {
+                               parsed.value)) {
                     std::vector<std::uint8_t> pong{};
                     if (ra::proto::serializeMessage(
                             ra::proto::ProtocolMessage{ra::proto::PongMessage{}},
@@ -328,7 +400,7 @@ namespace {
                         enqueueRaw(std::move(pong));
                     }
                 } else if (std::holds_alternative<ra::proto::CloseSessionMessage>(
-                    parsed.value)) {
+                               parsed.value)) {
                     std::cout << "[viewer] Peer closed session\n";
                     return false;
                 }
@@ -345,20 +417,33 @@ namespace {
         void closeSocket() {
             closing_ = true;
             disconnected_.store(true);
-            if (socket_ != nullptr) {
-                boost::system::error_code ignored{};
-                socket_->shutdown(tcp::socket::shutdown_both, ignored);
-                socket_->close(ignored);
+            boost::system::error_code ignored{};
+#if RA_ENABLE_TLS
+            if (tlsStream_ != nullptr) {
+                tlsStream_->lowest_layer().shutdown(tcp::socket::shutdown_both, ignored);
+                tlsStream_->lowest_layer().close(ignored);
+                return;
+            }
+#endif
+            if (plainSocket_.has_value()) {
+                plainSocket_->shutdown(tcp::socket::shutdown_both, ignored);
+                plainSocket_->close(ignored);
             }
         }
 
         std::string host_;
         std::string port_;
         std::string token_;
+        std::string tlsCaFile_;
+        bool insecurePlain_{false};
         SharedFrameQueue &frameQueue_;
 
         asio::io_context io_{};
-        std::unique_ptr<tcp::socket> socket_{};
+        std::optional<tcp::socket> plainSocket_{};
+#if RA_ENABLE_TLS
+        std::unique_ptr<asio::ssl::context> sslContext_{};
+        std::unique_ptr<asio::ssl::stream<tcp::socket>> tlsStream_{};
+#endif
         std::thread thread_{};
         std::atomic<bool> disconnected_{false};
         bool joined_{false};
@@ -367,9 +452,8 @@ namespace {
 
         std::array<std::uint8_t, 32768U> readChunk_{};
         std::vector<std::uint8_t> inbound_{};
-        std::deque<std::vector<std::uint8_t> > writeQueue_{};
+        std::deque<std::vector<std::uint8_t>> writeQueue_{};
     };
-
     [[nodiscard]] std::optional<ra::core::MouseButtonId> mapSdlButton(
         Uint8 sdlButton) noexcept {
         switch (sdlButton) {
@@ -469,8 +553,8 @@ namespace {
 int main(int argc, char *argv[]) {
     CliOptions options{};
     if (!parseArgs(argc, argv, options)) {
-        std::cerr
-                << "Usage: ra_viewer --token XXX-XXX-XXX [--host 127.0.0.1] [--port 7443]\n";
+        std::cerr << "Usage: ra_viewer --token XXX-XXX-XXX [--host 127.0.0.1] "
+                  << "[--port 7443] [--tls-ca ca.pem] [--insecure-plain]\n";
         return 1;
     }
 
@@ -503,13 +587,18 @@ int main(int argc, char *argv[]) {
     }
     if (renderer == nullptr) {
         std::cerr << "[viewer] SDL_CreateRenderer failed: " << SDL_GetError()
-                << '\n';
+                  << '\n';
         return 1;
     }
 
     SharedFrameQueue frameQueue{};
     ViewerNetworkClient network{
-        options.host, options.port, options.token, frameQueue
+        options.host,
+        options.port,
+        options.token,
+        options.tlsCaFile,
+        options.insecurePlain,
+        frameQueue
     };
     network.start();
 

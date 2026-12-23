@@ -1,14 +1,21 @@
 #pragma once
 
+#include "ra/relay/rate_limiter.hpp"
 #include "ra/relay/session_registry.hpp"
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/strand.hpp>
+#if RA_ENABLE_TLS
+#include <boost/asio/ssl/context.hpp>
+#endif
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <unordered_map>
 
 namespace ra::relay {
@@ -17,6 +24,11 @@ namespace ra::relay {
         std::uint16_t port{0U};
         std::chrono::seconds handshakeTimeout{10};
         std::size_t maxPendingWriteFrames{64U};
+        bool useTls{false};
+        std::string tlsCertFile{};
+        std::string tlsKeyFile{};
+        std::size_t maxFailedHandshakesPerIp{10U};
+        std::chrono::seconds failedHandshakeWindow{60};
     };
 
     class RelaySession;
@@ -49,6 +61,10 @@ namespace ra::relay {
         boost::asio::strand<boost::asio::io_context::executor_type> strand_;
         SessionRegistry &registry_;
         RelayConfig config_{};
+        RateLimiter failedHandshakeLimiter_;
+#if RA_ENABLE_TLS
+        std::unique_ptr<boost::asio::ssl::context> sslContext_{};
+#endif
         boost::asio::ip::tcp::acceptor acceptor_;
         SessionId nextSessionId_{1U};
         bool stopped_{false};

@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(RA_ENABLE_ASAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(RA_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+option(RA_ENABLE_TLS "Enable TLS support via OpenSSL" ON)
 
 if (RA_ENABLE_ASAN AND RA_ENABLE_TSAN)
     message(FATAL_ERROR "RA_ENABLE_ASAN and RA_ENABLE_TSAN cannot be enabled at the same time")

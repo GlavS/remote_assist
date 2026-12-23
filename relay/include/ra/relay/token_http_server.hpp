@@ -1,10 +1,13 @@
 #pragma once
 
+#include "ra/relay/rate_limiter.hpp"
 #include "ra/relay/session_registry.hpp"
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
+#include <chrono>
+#include <cstdint>
 #include <string>
 
 namespace ra::relay {
@@ -27,6 +30,7 @@ namespace ra::relay {
 
         boost::asio::io_context &io_;
         SessionRegistry &registry_;
+        RateLimiter tokenLimiter_{20U, std::chrono::seconds{60}};
         boost::asio::ip::tcp::acceptor acceptor_;
         bool stopped_{false};
     };

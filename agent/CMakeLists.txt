@@ -1,6 +1,10 @@
 find_package(Boost 1.74 REQUIRED CONFIG)
 find_package(Threads REQUIRED)
 
+if (RA_ENABLE_TLS)
+    find_package(OpenSSL REQUIRED)
+endif ()
+
 add_library(ra_agent_config STATIC
         src/launch_config.cpp
 )
@@ -37,6 +41,8 @@ target_include_directories(ra_agent PRIVATE
 target_compile_definitions(ra_agent PRIVATE
         BOOST_ASIO_HEADER_ONLY
         BOOST_ASIO_NO_DEPRECATED
+        $<$<BOOL:${RA_ENABLE_TLS}>:RA_ENABLE_TLS=1>
+        $<$<NOT:$<BOOL:${RA_ENABLE_TLS}>>:RA_ENABLE_TLS=0>
 )
 
 target_link_libraries(ra_agent PRIVATE
@@ -46,6 +52,8 @@ target_link_libraries(ra_agent PRIVATE
         ra_compiler_flags
         Boost::headers
         Threads::Threads
+        $<$<BOOL:${RA_ENABLE_TLS}>:OpenSSL::SSL>
+        $<$<BOOL:${RA_ENABLE_TLS}>:OpenSSL::Crypto>
 )
 
 if (WIN32)
