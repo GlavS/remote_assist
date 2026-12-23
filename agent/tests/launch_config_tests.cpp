@@ -43,6 +43,20 @@ int main() {
     const auto cliPositional = ra::agent::parseLaunchArgs(positional);
     RA_REQUIRE(cliPositional.ok() && cliPositional.config.token == "555-666-777");
 
+    const std::array<std::string_view, 4U> tlsBeforeUri{
+        "--tls-ca",
+        "ca.pem",
+        "--insecure-plain",
+        "remotehelper://start?host=10.0.0.20&port=8443&token=555-666-777",
+    };
+    const auto cliTlsPreserved = ra::agent::parseLaunchArgs(tlsBeforeUri);
+    RA_REQUIRE(cliTlsPreserved.ok());
+    RA_REQUIRE(cliTlsPreserved.config.tlsCaFile == "ca.pem");
+    RA_REQUIRE(cliTlsPreserved.config.insecurePlain);
+    RA_REQUIRE(cliTlsPreserved.config.host == "10.0.0.20");
+    RA_REQUIRE(cliTlsPreserved.config.port == "8443");
+    RA_REQUIRE(cliTlsPreserved.config.token == "555-666-777");
+
     std::cout << "All ra_agent_launch tests passed.\n";
     return 0;
 }

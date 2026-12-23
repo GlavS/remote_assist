@@ -54,6 +54,15 @@ namespace {
         RA_REQUIRE(limiter.allow("10.0.0.1", t0 + std::chrono::seconds{11}));
         RA_REQUIRE(limiter.purgeExpired(t0 + std::chrono::seconds{30}) == 2U);
         RA_REQUIRE(limiter.trackedKeyCount() == 0U);
+
+        // Граница recordEvent(): лишние события сверх maxEvents не удлиняют окно блокировки.
+        ra::relay::RateLimiter eventLimiter{2U, std::chrono::seconds{10}, 64U};
+        eventLimiter.recordEvent("10.0.0.3", t0);
+        eventLimiter.recordEvent("10.0.0.3", t0 + std::chrono::seconds{1});
+        eventLimiter.recordEvent("10.0.0.3", t0 + std::chrono::seconds{2});
+        RA_REQUIRE(eventLimiter.isBlocked("10.0.0.3", t0 + std::chrono::seconds{2}));
+        RA_REQUIRE(!eventLimiter.isBlocked("10.0.0.3", t0 + std::chrono::seconds{11}));
+
     }
 
 #if RA_ENABLE_TLS

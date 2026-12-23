@@ -68,7 +68,7 @@ namespace ra::relay {
         }
         auto &dq = buckets_[key];
         pruneDeque(dq, now);
-        if (dq.size() <= maxEvents_) {
+        if (dq.size() < maxEvents_) {
             dq.push_back(now);
         }
     }

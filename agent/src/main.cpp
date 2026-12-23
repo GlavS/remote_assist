@@ -138,6 +138,10 @@ namespace {
                             currentSize.width, currentSize.height
                         };
                     }
+#ifdef _WIN32
+                    static_cast<ra::agent::win::WinInputInjector &>(injector_)
+                            .updateScreenSize(currentSize);
+#endif
                     if (shadow_.applyUpdate(*maybeUpdate) && !frameScheduled_) {
                         frameScheduled_ = true;
                         shouldSchedule = true;

@@ -136,7 +136,9 @@ namespace ra::agent {
                 if (!uriRes.ok()) {
                     return uriRes;
                 }
-                cfg = std::move(uriRes.config);
+                cfg.host = std::move(uriRes.config.host);
+                cfg.port = std::move(uriRes.config.port);
+                cfg.token = std::move(uriRes.config.token);
             } else if (arg == "--host" && i + 1U < args.size()) {
                 const std::string_view val = args[++i];
                 if (!isValidHostString(val)) {
