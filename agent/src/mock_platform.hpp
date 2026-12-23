@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include "ra/core/dirty_region.hpp"
 #include "ra/core/input_injector.hpp"
 #include "ra/core/screen_capturer.hpp"
 
@@ -37,9 +38,9 @@ namespace ra::agent {
                 std::this_thread::sleep_for(timeoutMs);
             }
 
-            std::int32_t cursorX;
-            std::int32_t cursorY;
-            bool leftDown;
+            std::int32_t cursorX = 0;
+            std::int32_t cursorY = 0;
+            bool leftDown = false;
             {
                 std::lock_guard<std::mutex> lock(pointerState_.mutex);
                 cursorX = pointerState_.x;
@@ -47,30 +48,64 @@ namespace ra::agent {
                 leftDown = pointerState_.leftDown;
             }
 
+            constexpr std::int32_t kBoxSize = 56;
+            constexpr std::int32_t kCursorRadius = 8;
+            constexpr std::int32_t kMaxBoxX = kWidth - kBoxSize;
+            constexpr std::int32_t kMaxBoxY = kHeight - kBoxSize;
+
+            const auto boxX =
+                    static_cast<std::int32_t>((tick_ * 6U) % static_cast<std::uint64_t>(kMaxBoxX));
+            const auto boxY =
+                    static_cast<std::int32_t>((tick_ * 3U) % static_cast<std::uint64_t>(kMaxBoxY));
+
+            const ra::core::Rect currentBox{boxX, boxY, kBoxSize, kBoxSize};
+            const ra::core::Rect currentCursor{
+                cursorX - kCursorRadius,
+                cursorY - kCursorRadius,
+                kCursorRadius * 2 + 1,
+                kCursorRadius * 2 + 1,
+            };
+
+            ra::core::Rect dirty{};
+            if (!initialized_) {
+                dirty = ra::core::Rect{0, 0, kWidth, kHeight};
+                initialized_ = true;
+            } else {
+                ra::core::DirtyRegionAccumulator acc{};
+                acc.addClamped(prevBox_, kWidth, kHeight);
+                acc.addClamped(currentBox, kWidth, kHeight);
+                acc.addClamped(prevCursor_, kWidth, kHeight);
+                acc.addClamped(currentCursor, kWidth, kHeight);
+                dirty = acc.take().value_or(ra::core::Rect{0, 0, kWidth, kHeight});
+            }
+
+            prevBox_ = currentBox;
+            prevCursor_ = currentCursor;
+
             ra::core::FrameUpdate update{};
-            update.dirtyRect = ra::core::Rect{0, 0, kWidth, kHeight};
-            constexpr auto byteCount =
-                    static_cast<std::size_t>(kWidth) * static_cast<std::size_t>(kHeight) * 4U;
+            update.dirtyRect = dirty;
+            const auto byteCount =
+                    static_cast<std::size_t>(dirty.width) *
+                    static_cast<std::size_t>(dirty.height) * 4U;
             update.pixelsBgra.resize(byteCount);
 
-            constexpr std::int32_t boxSize = 56;
-            constexpr std::int32_t maxBoxX = kWidth - boxSize;
-            constexpr std::int32_t maxBoxY = kHeight - boxSize;
-            const auto boxX = static_cast<std::int32_t>((tick_ * 6U) % static_cast<std::uint64_t>(maxBoxX));
-            const auto boxY = static_cast<std::int32_t>((tick_ * 3U) % static_cast<std::uint64_t>(maxBoxY));
-
-            for (std::int32_t y = 0; y < kHeight; ++y) {
-                for (std::int32_t x = 0; x < kWidth; ++x) {
+            for (std::int32_t localY = 0; localY < dirty.height; ++localY) {
+                const std::int32_t y = dirty.y + localY;
+                for (std::int32_t localX = 0; localX < dirty.width; ++localX) {
+                    const std::int32_t x = dirty.x + localX;
                     const auto idx =
-                            (static_cast<std::size_t>(y) * static_cast<std::size_t>(kWidth) +
-                             static_cast<std::size_t>(x)) *
+                            (static_cast<std::size_t>(localY) *
+                             static_cast<std::size_t>(dirty.width) +
+                             static_cast<std::size_t>(localX)) *
                             4U;
 
-                    auto b = static_cast<std::uint8_t>((x * 255) / kWidth);
-                    auto g = static_cast<std::uint8_t>((y * 255) / kHeight);
-                    auto r = static_cast<std::uint8_t>(40U + (tick_ % 120U));
+                    // Спокойный фон с редкой сеткой хорошо сжимается LZ4.
+                    const bool isGrid = (x % 32 == 0) || (y % 32 == 0);
+                    auto b = isGrid ? std::uint8_t{68U} : std::uint8_t{36U};
+                    auto g = isGrid ? std::uint8_t{72U} : std::uint8_t{42U};
+                    auto r = isGrid ? std::uint8_t{82U} : std::uint8_t{50U};
 
-                    if (x >= boxX && x < boxX + boxSize && y >= boxY && y < boxY + boxSize) {
+                    if (x >= boxX && x < boxX + kBoxSize && y >= boxY && y < boxY + kBoxSize) {
                         b = 40U;
                         g = 210U;
                         r = 250U;
@@ -78,7 +113,7 @@ namespace ra::agent {
 
                     const std::int32_t dx = x - cursorX;
                     const std::int32_t dy = y - cursorY;
-                    if (dx * dx + dy * dy <= 64) {
+                    if (dx * dx + dy * dy <= kCursorRadius * kCursorRadius) {
                         b = leftDown ? std::uint8_t{60U} : std::uint8_t{255U};
                         g = leftDown ? std::uint8_t{60U} : std::uint8_t{255U};
                         r = 255U;
@@ -98,6 +133,9 @@ namespace ra::agent {
     private:
         SharedPointerState &pointerState_;
         std::uint64_t tick_{0};
+        bool initialized_{false};
+        ra::core::Rect prevBox_{};
+        ra::core::Rect prevCursor_{};
     };
 
     class MockInputInjector final : public ra::core::IInputInjector {

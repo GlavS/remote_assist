@@ -1,10 +1,13 @@
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
+#include <exception>
 #include <iostream>
-#include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -16,7 +19,9 @@
 #include <boost/asio.hpp>
 
 #include "mock_platform.hpp"
+#include "ra/core/dirty_region.hpp"
 #include "ra/core/input_injector.hpp"
+#include "ra/core/lz4_codec.hpp"
 #include "ra/core/screen_capturer.hpp"
 #include "ra/proto/frame.hpp"
 #include "ra/proto/messages.hpp"
@@ -51,7 +56,7 @@ namespace {
     public:
         static constexpr std::size_t kMaxInboundBuffer =
                 ra::proto::kFrameHeaderSize + ra::proto::kMaxPayloadSize;
-        static constexpr std::size_t kMaxOutboundQueue = 16U;
+        static constexpr std::size_t kMaxControlQueue = 16U;
         static constexpr auto kFrameInterval = std::chrono::milliseconds{80};
 
         AgentClient(asio::io_context &io,
@@ -63,7 +68,9 @@ namespace {
               socket_(std::move(socket)),
               token_(std::move(token)),
               capturer_(capturer),
-              injector_(injector) {
+              injector_(injector),
+              shadow_(ra::agent::MockScreenCapturer::kWidth,
+                      ra::agent::MockScreenCapturer::kHeight) {
         }
 
         ~AgentClient() {
@@ -74,10 +81,9 @@ namespace {
             ra::proto::HandshakeMessage handshake{};
             handshake.role = ra::proto::ClientRole::Agent;
             handshake.token = token_;
-            enqueueMessage(ra::proto::ProtocolMessage{std::move(handshake)});
+            enqueueControlMessage(ra::proto::ProtocolMessage{std::move(handshake)});
 
             doRead();
-
             captureThread_ = std::thread([this]() { captureLoop(); });
         }
 
@@ -88,39 +94,79 @@ namespace {
                 }
                 closing_ = true;
                 closeAfterWrite_ = true;
-                enqueueMessage(ra::proto::ProtocolMessage{ra::proto::CloseSessionMessage{}}, true);
+                enqueueControlMessage(
+                    ra::proto::ProtocolMessage{ra::proto::CloseSessionMessage{}}, true);
             });
         }
 
     private:
+        struct OutboundItem {
+            std::vector<std::uint8_t> bytes{};
+            bool isFrame{false};
+        };
+
         void captureLoop() {
             while (!stopCapture_.load()) {
-                auto maybeUpdate = capturer_.captureNext(kFrameInterval);
-                if (stopCapture_.load() || !maybeUpdate.has_value()) {
-                    continue;
-                }
-
-                ra::proto::FrameUpdateMessage msg{};
-                msg.screenWidth =
-                        static_cast<std::uint16_t>(ra::agent::MockScreenCapturer::kWidth);
-                msg.screenHeight =
-                        static_cast<std::uint16_t>(ra::agent::MockScreenCapturer::kHeight);
-                msg.compression = ra::proto::CompressionCodec::None;
-                msg.update = std::move(*maybeUpdate);
-
-                std::vector<std::uint8_t> encoded{};
-                if (ra::proto::serializeMessage(ra::proto::ProtocolMessage{std::move(msg)}, encoded) !=
-                    ra::proto::ProtocolError::None) {
-                    continue;
-                }
-
-                asio::post(io_, [this, bytes = std::move(encoded)]() mutable {
-                    if (closing_ || writeQueue_.size() >= kMaxOutboundQueue) {
-                        return;
+                while (!stopCapture_.load()) {
+                    auto maybeUpdate = capturer_.captureNext(kFrameInterval);
+                    if (stopCapture_.load() || !maybeUpdate.has_value()) {
+                        continue;
                     }
-                    enqueueRaw(std::move(bytes));
-                });
+
+                    bool shouldSchedule = false;
+                    {
+                        std::lock_guard<std::mutex> lock(shadowMutex_);
+                        if (shadow_.applyUpdate(*maybeUpdate) && !frameScheduled_) {
+                            frameScheduled_ = true;
+                            shouldSchedule = true;
+                        }
+                    }
+
+                    if (shouldSchedule) {
+                        asio::post(io_, [this]() { pumpNextCoalescedFrame(); });
+                    }
+                }
             }
+        }
+
+        void pumpNextCoalescedFrame() {
+            if (closing_ || frameInFlight_) {
+                return;
+            }
+
+            ra::core::Rect dirty{};
+            {
+                std::lock_guard<std::mutex> lock(shadowMutex_);
+                frameScheduled_ = false;
+                if (!shadow_.takeCoalesced(dirty, rawScratch_)) {
+                    return;
+                }
+            }
+
+            ra::proto::FrameUpdateMessage msg{};
+            msg.screenWidth =
+                    static_cast<std::uint16_t>(ra::agent::MockScreenCapturer::kWidth);
+            msg.screenHeight =
+                    static_cast<std::uint16_t>(ra::agent::MockScreenCapturer::kHeight);
+            msg.update.dirtyRect = dirty;
+
+            if (ra::core::tryCompressBgraLz4(rawScratch_, compressedScratch_)) {
+                msg.compression = ra::proto::CompressionCodec::Lz4;
+                msg.update.pixelsBgra = compressedScratch_;
+            } else {
+                msg.compression = ra::proto::CompressionCodec::None;
+                msg.update.pixelsBgra = rawScratch_;
+            }
+
+            std::vector<std::uint8_t> encoded{};
+            if (ra::proto::serializeMessage(
+                    ra::proto::ProtocolMessage{std::move(msg)}, encoded) !=
+                ra::proto::ProtocolError::None) {
+                return;
+            }
+
+            frameInFlight_ = true;
+            enqueueRaw(OutboundItem{.bytes = std::move(encoded), .isFrame = true});
         }
 
         void stopCaptureThread() {
@@ -130,20 +176,21 @@ namespace {
             }
         }
 
-        void enqueueMessage(const ra::proto::ProtocolMessage &msg, bool bypassLimit = false) {
-            if (!bypassLimit && writeQueue_.size() >= kMaxOutboundQueue) {
+        void enqueueControlMessage(const ra::proto::ProtocolMessage &msg,
+                                   bool bypassLimit = false) {
+            if (!bypassLimit && writeQueue_.size() >= kMaxControlQueue) {
                 return;
             }
             std::vector<std::uint8_t> encoded{};
             if (ra::proto::serializeMessage(msg, encoded) != ra::proto::ProtocolError::None) {
                 return;
             }
-            enqueueRaw(std::move(encoded));
+            enqueueRaw(OutboundItem{.bytes = std::move(encoded), .isFrame = false});
         }
 
-        void enqueueRaw(std::vector<std::uint8_t> bytes) {
+        void enqueueRaw(OutboundItem item) {
             const bool idle = writeQueue_.empty();
-            writeQueue_.push_back(std::move(bytes));
+            writeQueue_.push_back(std::move(item));
             if (idle) {
                 doWrite();
             }
@@ -153,19 +200,28 @@ namespace {
             if (writeQueue_.empty()) {
                 if (closeAfterWrite_) {
                     closeSocket();
+                    return;
                 }
+                pumpNextCoalescedFrame();
                 return;
             }
 
             asio::async_write(
                 socket_,
-                asio::buffer(writeQueue_.front()),
+                asio::buffer(writeQueue_.front().bytes),
                 [this](const boost::system::error_code &ec, std::size_t /*bytesTransferred*/) {
                     if (ec) {
                         closeSocket();
                         return;
                     }
+                    const bool finishedFrame = writeQueue_.front().isFrame;
                     writeQueue_.pop_front();
+                    if (finishedFrame) {
+                        frameInFlight_ = false;
+                        if (!closing_) {
+                            pumpNextCoalescedFrame();
+                        }
+                    }
                     doWrite();
                 });
         }
@@ -182,7 +238,8 @@ namespace {
                         closeSocket();
                         return;
                     }
-                    inbound_.insert(inbound_.end(), readChunk_.begin(),
+                    inbound_.insert(inbound_.end(),
+                                    readChunk_.begin(),
                                     readChunk_.begin() + static_cast<std::ptrdiff_t>(bytesRead));
                     if (!processInbound()) {
                         closeSocket();
@@ -197,7 +254,7 @@ namespace {
             while (consumed < inbound_.size()) {
                 const std::span<const std::uint8_t> remaining{
                     inbound_.data() + consumed,
-                    inbound_.size() - consumed
+                    inbound_.size() - consumed,
                 };
                 const auto decoded = ra::proto::tryDecodeFrame(remaining);
                 if (decoded.status == ra::proto::DecodeFrameStatus::NeedMoreData) {
@@ -216,7 +273,7 @@ namespace {
                 if (const auto *input = std::get_if<ra::proto::InputEventMessage>(&parsed.value)) {
                     injector_.inject(input->event);
                 } else if (std::holds_alternative<ra::proto::PingMessage>(parsed.value)) {
-                    enqueueMessage(ra::proto::ProtocolMessage{ra::proto::PongMessage{}});
+                    enqueueControlMessage(ra::proto::ProtocolMessage{ra::proto::PongMessage{}});
                 } else if (std::holds_alternative<ra::proto::CloseSessionMessage>(parsed.value)) {
                     std::cout << "[agent] Peer closed session\n";
                     return false;
@@ -244,17 +301,23 @@ namespace {
         ra::core::IScreenCapturer &capturer_;
         ra::core::IInputInjector &injector_;
 
+        std::mutex shadowMutex_{};
+        ra::core::ShadowFramebuffer shadow_;
+        bool frameScheduled_{false};
+        std::vector<std::uint8_t> rawScratch_{};
+        std::vector<std::uint8_t> compressedScratch_{};
+
         std::atomic<bool> stopCapture_{false};
         std::thread captureThread_{};
 
         std::array<std::uint8_t, 16384U> readChunk_{};
         std::vector<std::uint8_t> inbound_{};
-        std::deque<std::vector<std::uint8_t> > writeQueue_{};
+        std::deque<OutboundItem> writeQueue_{};
+        bool frameInFlight_{false};
         bool closing_{false};
         bool closeAfterWrite_{false};
     };
 } // namespace
-
 int main(int argc, char *argv[]) {
     CliOptions options{};
     if (!parseArgs(argc, argv, options)) {
