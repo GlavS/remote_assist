@@ -64,7 +64,7 @@ ctest --test-dir build-tsan --output-on-failure
 2. Получите одноразовый код:
 
 ```bash
-curl -s -X POST http://127.0.0
+curl -sS -X POST http://127.0.0.1:8080/api/token
 # {"token":"123-456-789"}
 ```
 
