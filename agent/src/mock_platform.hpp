@@ -130,6 +130,10 @@ namespace ra::agent {
             return update;
         }
 
+        [[nodiscard]] ra::core::ScreenSize screenSize() const noexcept override {
+            return ra::core::ScreenSize{.width = kWidth, .height = kHeight};
+        }
+
     private:
         SharedPointerState &pointerState_;
         std::uint64_t tick_{0};

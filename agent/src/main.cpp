@@ -3,7 +3,6 @@
 #include <chrono>
 #include <csignal>
 #include <cstddef>
-#include <cstdint>
 #include <deque>
 #include <exception>
 #include <iostream>
@@ -18,7 +17,7 @@
 
 #include <boost/asio.hpp>
 
-#include "mock_platform.hpp"
+#include "ra/agent/launch_config.hpp"
 #include "ra/core/dirty_region.hpp"
 #include "ra/core/input_injector.hpp"
 #include "ra/core/lz4_codec.hpp"
@@ -26,31 +25,16 @@
 #include "ra/proto/frame.hpp"
 #include "ra/proto/messages.hpp"
 
+#ifdef _WIN32
+#include "platform/windows/dxgi_capturer.hpp"
+#include "platform/windows/win_input_injector.hpp"
+#else
+#include "mock_platform.hpp"
+#endif
+
 namespace {
     namespace asio = boost::asio;
     using tcp = asio::ip::tcp;
-
-    struct CliOptions {
-        std::string host{"127.0.0.1"};
-        std::string port{"7443"};
-        std::string token{};
-    };
-
-    [[nodiscard]] bool parseArgs(int argc, char *argv[], CliOptions &out) {
-        for (int i = 1; i < argc; ++i) {
-            const std::string_view arg{argv[i]};
-            if (arg == "--host" && i + 1 < argc) {
-                out.host = argv[++i];
-            } else if (arg == "--port" && i + 1 < argc) {
-                out.port = argv[++i];
-            } else if (arg == "--token" && i + 1 < argc) {
-                out.token = argv[++i];
-            } else {
-                return false;
-            }
-        }
-        return !out.token.empty();
-    }
 
     class AgentClient final {
     public:
@@ -69,8 +53,7 @@ namespace {
               token_(std::move(token)),
               capturer_(capturer),
               injector_(injector),
-              shadow_(ra::agent::MockScreenCapturer::kWidth,
-                      ra::agent::MockScreenCapturer::kHeight) {
+              shadow_(initialWidth(capturer), initialHeight(capturer)) {
         }
 
         ~AgentClient() {
@@ -105,26 +88,42 @@ namespace {
             bool isFrame{false};
         };
 
+        [[nodiscard]] static std::int32_t initialWidth(const ra::core::IScreenCapturer &cap) {
+            const auto sz = cap.screenSize();
+            return sz.width > 0 ? sz.width : 640;
+        }
+
+        [[nodiscard]] static std::int32_t initialHeight(const ra::core::IScreenCapturer &cap) {
+            const auto sz = cap.screenSize();
+            return sz.height > 0 ? sz.height : 360;
+        }
+
         void captureLoop() {
             while (!stopCapture_.load()) {
-                while (!stopCapture_.load()) {
-                    auto maybeUpdate = capturer_.captureNext(kFrameInterval);
-                    if (stopCapture_.load() || !maybeUpdate.has_value()) {
-                        continue;
-                    }
+                auto maybeUpdate = capturer_.captureNext(kFrameInterval);
+                if (stopCapture_.load() || !maybeUpdate.has_value()) {
+                    continue;
+                }
 
-                    bool shouldSchedule = false;
-                    {
-                        std::lock_guard<std::mutex> lock(shadowMutex_);
-                        if (shadow_.applyUpdate(*maybeUpdate) && !frameScheduled_) {
-                            frameScheduled_ = true;
-                            shouldSchedule = true;
-                        }
+                const auto currentSize = capturer_.screenSize();
+                bool shouldSchedule = false;
+                {
+                    std::lock_guard<std::mutex> lock(shadowMutex_);
+                    if (currentSize.width > 0 && currentSize.height > 0 &&
+                        (currentSize.width != shadow_.width() ||
+                         currentSize.height != shadow_.height())) {
+                        shadow_ = ra::core::ShadowFramebuffer{
+                            currentSize.width, currentSize.height
+                        };
                     }
+                    if (shadow_.applyUpdate(*maybeUpdate) && !frameScheduled_) {
+                        frameScheduled_ = true;
+                        shouldSchedule = true;
+                    }
+                }
 
-                    if (shouldSchedule) {
-                        asio::post(io_, [this]() { pumpNextCoalescedFrame(); });
-                    }
+                if (shouldSchedule) {
+                    asio::post(io_, [this]() { pumpNextCoalescedFrame(); });
                 }
             }
         }
@@ -135,19 +134,21 @@ namespace {
             }
 
             ra::core::Rect dirty{};
+            std::int32_t screenW = 0;
+            std::int32_t screenH = 0;
             {
                 std::lock_guard<std::mutex> lock(shadowMutex_);
                 frameScheduled_ = false;
                 if (!shadow_.takeCoalesced(dirty, rawScratch_)) {
                     return;
                 }
+                screenW = shadow_.width();
+                screenH = shadow_.height();
             }
 
             ra::proto::FrameUpdateMessage msg{};
-            msg.screenWidth =
-                    static_cast<std::uint16_t>(ra::agent::MockScreenCapturer::kWidth);
-            msg.screenHeight =
-                    static_cast<std::uint16_t>(ra::agent::MockScreenCapturer::kHeight);
+            msg.screenWidth = static_cast<std::uint16_t>(screenW);
+            msg.screenHeight = static_cast<std::uint16_t>(screenH);
             msg.update.dirtyRect = dirty;
 
             if (ra::core::tryCompressBgraLz4(rawScratch_, compressedScratch_)) {
@@ -319,12 +320,20 @@ namespace {
     };
 } // namespace
 int main(int argc, char *argv[]) {
-    CliOptions options{};
-    if (!parseArgs(argc, argv, options)) {
-        std::cerr << "Usage: ra_agent --token XXX-XXX-XXX [--host 127.0.0.1] [--port 7443]\n";
+    std::vector<std::string_view> argViews;
+    argViews.reserve(static_cast<std::size_t>(argc > 1 ? argc - 1 : 0));
+    for (int i = 1; i < argc; ++i) {
+        argViews.emplace_back(argv[i]);
+    }
+
+    const auto parsed = ra::agent::parseLaunchArgs(argViews);
+    if (!parsed.ok()) {
+        std::cerr << "Usage: ra_agent --token XXX-XXX-XXX [--host 127.0.0.1] [--port 7443]\n"
+                << "   or: ra_agent \"remotehelper://start?token=XXX-XXX-XXX\"\n";
         return 1;
     }
 
+    const auto &options = parsed.config;
     try {
         asio::io_context io{};
         tcp::resolver resolver{io};
@@ -332,9 +341,15 @@ int main(int argc, char *argv[]) {
         asio::connect(socket, resolver.resolve(options.host, options.port));
         socket.set_option(tcp::no_delay{true});
 
+#ifdef _WIN32
+        ra::agent::win::DxgiScreenCapturer capturer{};
+        const auto sz = capturer.screenSize();
+        ra::agent::win::WinInputInjector injector{sz.width, sz.height};
+#else
         ra::agent::SharedPointerState pointerState{};
         ra::agent::MockScreenCapturer capturer{pointerState};
         ra::agent::MockInputInjector injector{pointerState};
+#endif
 
         AgentClient client{io, std::move(socket), options.token, capturer, injector};
 

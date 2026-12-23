@@ -21,6 +21,7 @@
 #include <boost/asio.hpp>
 
 #include "ra/core/input_injector.hpp"
+#include "ra/core/lz4_codec.hpp"
 #include "ra/proto/frame.hpp"
 #include "ra/proto/messages.hpp"
 #include "ra/viewer/viewport.hpp"
@@ -298,7 +299,8 @@ namespace {
 
                 auto parsed = ra::proto::deserializeMessage(decoded.frame);
                 if (parsed.error != ra::proto::ProtocolError::None) {
-                    std::cerr << "[viewer] Message deserialize error: " << static_cast<unsigned>(parsed.error) << '\n';
+                    std::cerr << "[viewer] Message deserialize error: "
+                            << static_cast<unsigned>(parsed.error) << '\n';
                     return false;
                 }
 
@@ -306,6 +308,16 @@ namespace {
                         std::get_if<ra::proto::FrameUpdateMessage>(&parsed.value)) {
                     if (frame->compression == ra::proto::CompressionCodec::None) {
                         frameQueue_.push(std::move(*frame));
+                    } else if (frame->compression == ra::proto::CompressionCodec::Lz4) {
+                        std::vector<std::uint8_t> rawBgra{};
+                        if (ra::core::decompressBgraLz4(
+                                frame->update.dirtyRect,
+                                frame->update.pixelsBgra,
+                                rawBgra) == ra::core::CodecStatus::Ok) {
+                            frame->compression = ra::proto::CompressionCodec::None;
+                            frame->update.pixelsBgra = std::move(rawBgra);
+                            frameQueue_.push(std::move(*frame));
+                        }
                     }
                 } else if (std::holds_alternative<ra::proto::PingMessage>(
                     parsed.value)) {

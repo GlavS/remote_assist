@@ -19,225 +19,223 @@
 #include <vector>
 
 namespace {
+    using ra::proto::ClientRole;
+    using ra::proto::CloseSessionMessage;
+    using ra::proto::DecodeFrameResult;
+    using ra::proto::DecodeFrameStatus;
+    using ra::proto::HandshakeMessage;
+    using ra::proto::MessageType;
+    using ra::proto::PingMessage;
+    using ra::proto::PongMessage;
+    using ra::proto::ProtocolError;
+    using ra::proto::ProtocolMessage;
+    using ra::relay::RelayConfig;
+    using ra::relay::RelayServer;
+    using ra::relay::SessionRegistry;
 
-using ra::proto::ClientRole;
-using ra::proto::CloseSessionMessage;
-using ra::proto::DecodeFrameResult;
-using ra::proto::DecodeFrameStatus;
-using ra::proto::HandshakeMessage;
-using ra::proto::MessageType;
-using ra::proto::PingMessage;
-using ra::proto::PongMessage;
-using ra::proto::ProtocolError;
-using ra::proto::ProtocolMessage;
-using ra::relay::RelayConfig;
-using ra::relay::RelayServer;
-using ra::relay::SessionRegistry;
-
-std::vector<std::uint8_t> buildWireFrame(const ProtocolMessage& msg) {
-    std::vector<std::uint8_t> wire;
-    const ProtocolError serErr = ra::proto::serializeMessage(msg, wire);
-    assert(serErr == ProtocolError::None);
-    return wire;
-}
-
-std::vector<std::uint8_t> readSingleFrame(boost::asio::ip::tcp::socket& sock) {
-    std::vector<std::uint8_t> buf;
-    std::uint8_t byte = 0U;
-    for (;;) {
-        const std::size_t n =
-            boost::asio::read(sock, boost::asio::buffer(&byte, 1U));
-        assert(n == 1U);
-        buf.push_back(byte);
-
-        const DecodeFrameResult res =
-            ra::proto::tryDecodeFrame(std::span<const std::uint8_t>(buf));
-        if (res.status == DecodeFrameStatus::Ok) {
-            return buf;
-        }
-        assert(res.status == DecodeFrameStatus::NeedMoreData);
+    std::vector<std::uint8_t> buildWireFrame(const ProtocolMessage &msg) {
+        std::vector<std::uint8_t> wire;
+        const ProtocolError serErr = ra::proto::serializeMessage(msg, wire);
+        assert(serErr == ProtocolError::None);
+        return wire;
     }
-}
 
-void waitUntilClosed(boost::asio::ip::tcp::socket& sock) {
-    std::uint8_t scratch[256]{};
-    boost::system::error_code ec;
-    for (;;) {
-        (void)sock.read_some(boost::asio::buffer(scratch), ec);
-        if (ec) {
-            return;
+    std::vector<std::uint8_t> readSingleFrame(boost::asio::ip::tcp::socket &sock) {
+        std::vector<std::uint8_t> buf;
+        std::uint8_t byte = 0U;
+        for (;;) {
+            const std::size_t n =
+                    boost::asio::read(sock, boost::asio::buffer(&byte, 1U));
+            assert(n == 1U);
+            buf.push_back(byte);
+
+            const DecodeFrameResult res =
+                    ra::proto::tryDecodeFrame(std::span<const std::uint8_t>(buf));
+            if (res.status == DecodeFrameStatus::Ok) {
+                return buf;
+            }
+            assert(res.status == DecodeFrameStatus::NeedMoreData);
         }
     }
-}
 
-void testHandshakeTimeout() {
-    boost::asio::io_context serverIo;
-    SessionRegistry registry(std::chrono::seconds{60});
-
-    RelayConfig cfg{};
-    cfg.bindAddress = "127.0.0.1";
-    cfg.port = 0U;
-    cfg.handshakeTimeout = std::chrono::seconds{1};
-
-    RelayServer server(serverIo, registry, cfg);
-    const std::uint16_t port = server.localPort();
-    assert(port != 0U);
-    server.start();
-
-    std::thread serverThread([&serverIo]() { serverIo.run(); });
-
-    {
-        boost::asio::io_context clientIo;
-        boost::asio::ip::tcp::socket silentSock(clientIo);
-        silentSock.connect(boost::asio::ip::tcp::endpoint(
-            boost::asio::ip::make_address("127.0.0.1"),
-            port));
-
-        const auto startedAt = std::chrono::steady_clock::now();
-        const auto closeWire = readSingleFrame(silentSock);
-        const auto elapsed = std::chrono::steady_clock::now() - startedAt;
-        assert(elapsed >= std::chrono::milliseconds{800});
-
-        const auto decoded = ra::proto::tryDecodeFrame(closeWire);
-        assert(decoded.status == DecodeFrameStatus::Ok);
-        assert(decoded.frame.header.type == MessageType::CloseSession);
-
-        const auto msg = ra::proto::deserializeMessage(decoded.frame);
-        assert(msg.error == ProtocolError::None);
-        assert(std::holds_alternative<CloseSessionMessage>(msg.value));
-
-        waitUntilClosed(silentSock);
+    void waitUntilClosed(boost::asio::ip::tcp::socket &sock) {
+        std::uint8_t scratch[256]{};
+        boost::system::error_code ec;
+        for (;;) {
+            (void) sock.read_some(boost::asio::buffer(scratch), ec);
+            if (ec) {
+                return;
+            }
+        }
     }
 
-    server.stop();
-    serverThread.join();
-}
+    void testHandshakeTimeout() {
+        boost::asio::io_context serverIo;
+        SessionRegistry registry(std::chrono::seconds{60});
 
-void testNonHandshakeFirstFrameRejected() {
-    boost::asio::io_context serverIo;
-    SessionRegistry registry(std::chrono::seconds{60});
-    const std::string token = registry.issueToken();
-    assert(!token.empty());
+        RelayConfig cfg{};
+        cfg.bindAddress = "127.0.0.1";
+        cfg.port = 0U;
+        cfg.handshakeTimeout = std::chrono::seconds{1};
 
-    RelayConfig cfg{};
-    cfg.bindAddress = "127.0.0.1";
-    cfg.port = 0U;
-    cfg.handshakeTimeout = std::chrono::seconds{5};
+        RelayServer server(serverIo, registry, cfg);
+        const std::uint16_t port = server.localPort();
+        assert(port != 0U);
+        server.start();
 
-    RelayServer server(serverIo, registry, cfg);
-    const std::uint16_t port = server.localPort();
-    assert(port != 0U);
-    server.start();
+        std::thread serverThread([&serverIo]() { serverIo.run(); });
 
-    std::thread serverThread([&serverIo]() { serverIo.run(); });
+        {
+            boost::asio::io_context clientIo;
+            boost::asio::ip::tcp::socket silentSock(clientIo);
+            silentSock.connect(boost::asio::ip::tcp::endpoint(
+                boost::asio::ip::make_address("127.0.0.1"),
+                port));
 
-    {
-        boost::asio::io_context clientIo;
-        const boost::asio::ip::tcp::endpoint ep(
-            boost::asio::ip::make_address("127.0.0.1"),
-            port);
+            const auto startedAt = std::chrono::steady_clock::now();
+            const auto closeWire = readSingleFrame(silentSock);
+            const auto elapsed = std::chrono::steady_clock::now() - startedAt;
+            assert(elapsed >= std::chrono::milliseconds{800});
 
-        boost::asio::ip::tcp::socket badSock(clientIo);
-        badSock.connect(ep);
-        const auto pingWire = buildWireFrame(PingMessage{});
-        boost::asio::write(badSock, boost::asio::buffer(pingWire));
-        waitUntilClosed(badSock);
+            const auto decoded = ra::proto::tryDecodeFrame(closeWire);
+            assert(decoded.status == DecodeFrameStatus::Ok);
+            assert(decoded.frame.header.type == MessageType::CloseSession);
 
-        // Токен не должен быть израсходован ошибочным подключением.
-        boost::asio::ip::tcp::socket agentSock(clientIo);
-        boost::asio::ip::tcp::socket viewerSock(clientIo);
-        agentSock.connect(ep);
-        viewerSock.connect(ep);
+            const auto msg = ra::proto::deserializeMessage(decoded.frame);
+            assert(msg.error == ProtocolError::None);
+            assert(std::holds_alternative<CloseSessionMessage>(msg.value));
 
-        const auto agentHs =
-            buildWireFrame(HandshakeMessage{ClientRole::Agent, token});
-        const auto viewerHs =
-            buildWireFrame(HandshakeMessage{ClientRole::Viewer, token});
-        boost::asio::write(agentSock, boost::asio::buffer(agentHs));
-        boost::asio::write(viewerSock, boost::asio::buffer(viewerHs));
-        boost::asio::write(viewerSock, boost::asio::buffer(pingWire));
-
-        const auto received = readSingleFrame(agentSock);
-        const auto decoded = ra::proto::tryDecodeFrame(received);
-        assert(decoded.status == DecodeFrameStatus::Ok);
-        assert(decoded.frame.header.type == MessageType::Ping);
-    }
-
-    server.stop();
-    serverThread.join();
-}
-
-void testWriteQueueOverflowClosesSlowPeer() {
-    boost::asio::io_context serverIo;
-    SessionRegistry registry(std::chrono::seconds{60});
-    const std::string token = registry.issueToken();
-    assert(!token.empty());
-
-    RelayConfig cfg{};
-    cfg.bindAddress = "127.0.0.1";
-    cfg.port = 0U;
-    cfg.handshakeTimeout = std::chrono::seconds{5};
-    cfg.maxPendingWriteFrames = 2U;
-
-    RelayServer server(serverIo, registry, cfg);
-    const std::uint16_t port = server.localPort();
-    assert(port != 0U);
-    server.start();
-
-    std::thread serverThread([&serverIo]() { serverIo.run(); });
-
-    {
-        boost::asio::io_context clientIo;
-        const boost::asio::ip::tcp::endpoint ep(
-            boost::asio::ip::make_address("127.0.0.1"),
-            port);
-
-        boost::asio::ip::tcp::socket agentSock(clientIo);
-        boost::asio::ip::tcp::socket slowViewerSock(clientIo);
-        agentSock.connect(ep);
-        slowViewerSock.connect(ep);
-
-        // Минимальный приёмный буфер на стороне получателя, чтобы TCP быстрее застопорился.
-        boost::system::error_code optEc;
-        slowViewerSock.set_option(
-            boost::asio::socket_base::receive_buffer_size(1024),
-            optEc);
-
-        const auto agentHs =
-            buildWireFrame(HandshakeMessage{ClientRole::Agent, token});
-        const auto viewerHs =
-            buildWireFrame(HandshakeMessage{ClientRole::Viewer, token});
-        boost::asio::write(agentSock, boost::asio::buffer(agentHs));
-        boost::asio::write(slowViewerSock, boost::asio::buffer(viewerHs));
-
-        // Сначала убеждаемся, что пара уже связана.
-        const auto pingWire = buildWireFrame(PingMessage{});
-        boost::asio::write(slowViewerSock, boost::asio::buffer(pingWire));
-        (void)readSingleFrame(agentSock);
-
-        // Один батч из множества PongMessage гарантированно забивает очередь длиной 2.
-        const auto pongWire = buildWireFrame(PongMessage{});
-        std::vector<std::uint8_t> burst;
-        burst.reserve(pongWire.size() * 256U);
-        for (std::size_t i = 0U; i < 256U; ++i) {
-            burst.insert(burst.end(), pongWire.begin(), pongWire.end());
+            waitUntilClosed(silentSock);
         }
 
-        boost::system::error_code writeEc;
-        (void)boost::asio::write(
-            agentSock,
-            boost::asio::buffer(burst),
-            writeEc);
-
-        // После переполнения очереди получателя релей закрывает обе стороны и удаляет токен.
-        waitUntilClosed(agentSock);
+        server.stop();
+        serverThread.join();
     }
 
-    server.stop();
-    serverThread.join();
-    assert(registry.activeEntryCount() == 0U);
-}
+    void testNonHandshakeFirstFrameRejected() {
+        boost::asio::io_context serverIo;
+        SessionRegistry registry(std::chrono::seconds{60});
+        const std::string token = registry.issueToken();
+        assert(!token.empty());
 
+        RelayConfig cfg{};
+        cfg.bindAddress = "127.0.0.1";
+        cfg.port = 0U;
+        cfg.handshakeTimeout = std::chrono::seconds{5};
+
+        RelayServer server(serverIo, registry, cfg);
+        const std::uint16_t port = server.localPort();
+        assert(port != 0U);
+        server.start();
+
+        std::thread serverThread([&serverIo]() { serverIo.run(); });
+
+        {
+            boost::asio::io_context clientIo;
+            const boost::asio::ip::tcp::endpoint ep(
+                boost::asio::ip::make_address("127.0.0.1"),
+                port);
+
+            boost::asio::ip::tcp::socket badSock(clientIo);
+            badSock.connect(ep);
+            const auto pingWire = buildWireFrame(PingMessage{});
+            boost::asio::write(badSock, boost::asio::buffer(pingWire));
+            waitUntilClosed(badSock);
+
+            // Токен не должен быть израсходован ошибочным подключением.
+            boost::asio::ip::tcp::socket agentSock(clientIo);
+            boost::asio::ip::tcp::socket viewerSock(clientIo);
+            agentSock.connect(ep);
+            viewerSock.connect(ep);
+
+            const auto agentHs =
+                    buildWireFrame(HandshakeMessage{ClientRole::Agent, token});
+            const auto viewerHs =
+                    buildWireFrame(HandshakeMessage{ClientRole::Viewer, token});
+            boost::asio::write(agentSock, boost::asio::buffer(agentHs));
+            boost::asio::write(viewerSock, boost::asio::buffer(viewerHs));
+            boost::asio::write(viewerSock, boost::asio::buffer(pingWire));
+
+            const auto received = readSingleFrame(agentSock);
+            const auto decoded = ra::proto::tryDecodeFrame(received);
+            assert(decoded.status == DecodeFrameStatus::Ok);
+            assert(decoded.frame.header.type == MessageType::Ping);
+        }
+
+        server.stop();
+        serverThread.join();
+    }
+
+    void testWriteQueueOverflowClosesSlowPeer() {
+        boost::asio::io_context serverIo;
+        SessionRegistry registry(std::chrono::seconds{60});
+        const std::string token = registry.issueToken();
+        assert(!token.empty());
+
+        RelayConfig cfg{};
+        cfg.bindAddress = "127.0.0.1";
+        cfg.port = 0U;
+        cfg.handshakeTimeout = std::chrono::seconds{5};
+        cfg.maxPendingWriteFrames = 2U;
+
+        RelayServer server(serverIo, registry, cfg);
+        const std::uint16_t port = server.localPort();
+        assert(port != 0U);
+        server.start();
+
+        std::thread serverThread([&serverIo]() { serverIo.run(); });
+
+        {
+            boost::asio::io_context clientIo;
+            const boost::asio::ip::tcp::endpoint ep(
+                boost::asio::ip::make_address("127.0.0.1"),
+                port);
+
+            boost::asio::ip::tcp::socket agentSock(clientIo);
+            boost::asio::ip::tcp::socket slowViewerSock(clientIo);
+            agentSock.connect(ep);
+            slowViewerSock.connect(ep);
+
+            // Минимальный приёмный буфер на стороне получателя, чтобы TCP быстрее застопорился.
+            boost::system::error_code optEc;
+            slowViewerSock.set_option(
+                boost::asio::socket_base::receive_buffer_size(1024),
+                optEc);
+
+            const auto agentHs =
+                    buildWireFrame(HandshakeMessage{ClientRole::Agent, token});
+            const auto viewerHs =
+                    buildWireFrame(HandshakeMessage{ClientRole::Viewer, token});
+            boost::asio::write(agentSock, boost::asio::buffer(agentHs));
+            boost::asio::write(slowViewerSock, boost::asio::buffer(viewerHs));
+
+            // Сначала убеждаемся, что пара уже связана.
+            const auto pingWire = buildWireFrame(PingMessage{});
+            boost::asio::write(slowViewerSock, boost::asio::buffer(pingWire));
+            (void) readSingleFrame(agentSock);
+
+            // Один батч из множества PongMessage гарантированно забивает очередь длиной 2.
+            const auto pongWire = buildWireFrame(PongMessage{});
+            std::vector<std::uint8_t> burst;
+            burst.reserve(pongWire.size() * 256U);
+            for (std::size_t i = 0U; i < 256U; ++i) {
+                burst.insert(burst.end(), pongWire.begin(), pongWire.end());
+            }
+
+            boost::system::error_code writeEc;
+            (void) boost::asio::write(
+                agentSock,
+                boost::asio::buffer(burst),
+                writeEc);
+
+            // После переполнения очереди получателя релей закрывает обе стороны и удаляет токен.
+            waitUntilClosed(agentSock);
+        }
+
+        server.stop();
+        serverThread.join();
+        assert(registry.activeEntryCount() == 0U);
+    }
 } // namespace
 
 int main() {

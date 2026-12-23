@@ -8,11 +8,9 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/write.hpp>
-#include <boost/system/error_code.hpp>
 
 #include <cassert>
 #include <chrono>
-#include <cstdint>
 #include <iostream>
 #include <span>
 #include <string>
