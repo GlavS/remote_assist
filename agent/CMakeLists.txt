@@ -57,12 +57,18 @@ target_link_libraries(ra_agent PRIVATE
 )
 
 if (WIN32)
+    target_compile_definitions(ra_agent PRIVATE
+            _WIN32_WINNT=0x0A00
+            WIN32_LEAN_AND_MEAN
+            NOMINMAX
+    )
     target_link_libraries(ra_agent PRIVATE
             d3d11
             dxgi
             user32
             ws2_32
             mswsock
+            crypt32
     )
 endif ()
 

@@ -7,6 +7,7 @@
 #include <boost/asio/write.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <cstdlib>
 #include <istream>
 #include <memory>
 #include <sstream>
@@ -33,6 +34,17 @@ namespace ra::relay {
         }
 
         std::string buildLandingHtml(const std::string &token) {
+            std::string uri = "remotehelper://start?token=" + token;
+            if (const char *pubHost = std::getenv("RA_PUBLIC_HOST");
+                pubHost != nullptr && pubHost[0] != '\0') {
+                uri += "&host=";
+                uri += pubHost;
+                }
+            if (const char *pubPort = std::getenv("RA_PUBLIC_PORT");
+                pubPort != nullptr && pubPort[0] != '\0') {
+                uri += "&port=";
+                uri += pubPort;
+                }
             std::ostringstream html;
             html << R"(<!doctype html><html lang="ru"><head><meta charset="utf-8">)"
                     << "<title>Remote Assist</title>"
