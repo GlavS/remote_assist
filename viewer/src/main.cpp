@@ -73,6 +73,7 @@ namespace {
         }
 
         SdlSessionGuard(const SdlSessionGuard &) = delete;
+
         SdlSessionGuard &operator=(const SdlSessionGuard &) = delete;
     };
 
@@ -127,10 +128,11 @@ namespace {
             return out;
         }
     };
+
     class ViewerNetworkClient final {
     public:
         static constexpr std::size_t kMaxInboundBuffer =
-            ra::proto::kFrameHeaderSize + ra::proto::kMaxPayloadSize;
+                ra::proto::kFrameHeaderSize + ra::proto::kMaxPayloadSize;
         static constexpr std::size_t kMaxOutboundQueue = 32U;
 
         ViewerNetworkClient(std::string host,
@@ -233,7 +235,7 @@ namespace {
                     sslContext_->set_verify_callback(
                         asio::ssl::host_name_verification(host_));
 
-                    tlsStream_ = std::make_unique<asio::ssl::stream<tcp::socket>>(
+                    tlsStream_ = std::make_unique<asio::ssl::stream<tcp::socket> >(
                         std::move(socket), *sslContext_);
                     SSL_set_tlsext_host_name(tlsStream_->native_handle(), host_.c_str());
                     tlsStream_->handshake(asio::ssl::stream_base::client);
@@ -265,6 +267,7 @@ namespace {
             }
             disconnected_.store(true);
         }
+
         [[nodiscard]] bool isTransportOpen() const noexcept {
 #if RA_ENABLE_TLS
             if (tlsStream_ != nullptr) {
@@ -325,7 +328,12 @@ namespace {
             auto handler = [this](const boost::system::error_code &ec,
                                   std::size_t bytesRead) {
                 if (ec) {
-                    std::cerr << "[viewer] Read error: " << ec.message() << '\n';
+#if RA_ENABLE_TLS
+                    if (ec == asio::ssl::error::stream_truncated || ec == asio::error::eof) {
+                        std::cout << "[viewer] Session transport closed\n";
+                    } else
+#endif
+                        std::cerr << "[viewer] Read error: " << ec.message() << '\n';
                     closeSocket();
                     return;
                 }
@@ -372,7 +380,7 @@ namespace {
                 auto parsed = ra::proto::deserializeMessage(decoded.frame);
                 if (parsed.error != ra::proto::ProtocolError::None) {
                     std::cerr << "[viewer] Message deserialize error: "
-                              << static_cast<unsigned>(parsed.error) << '\n';
+                            << static_cast<unsigned>(parsed.error) << '\n';
                     return false;
                 }
 
@@ -392,7 +400,7 @@ namespace {
                         }
                     }
                 } else if (std::holds_alternative<ra::proto::PingMessage>(
-                               parsed.value)) {
+                    parsed.value)) {
                     std::vector<std::uint8_t> pong{};
                     if (ra::proto::serializeMessage(
                             ra::proto::ProtocolMessage{ra::proto::PongMessage{}},
@@ -400,7 +408,7 @@ namespace {
                         enqueueRaw(std::move(pong));
                     }
                 } else if (std::holds_alternative<ra::proto::CloseSessionMessage>(
-                               parsed.value)) {
+                    parsed.value)) {
                     std::cout << "[viewer] Peer closed session\n";
                     return false;
                 }
@@ -442,7 +450,7 @@ namespace {
         std::optional<tcp::socket> plainSocket_{};
 #if RA_ENABLE_TLS
         std::unique_ptr<asio::ssl::context> sslContext_{};
-        std::unique_ptr<asio::ssl::stream<tcp::socket>> tlsStream_{};
+        std::unique_ptr<asio::ssl::stream<tcp::socket> > tlsStream_{};
 #endif
         std::thread thread_{};
         std::atomic<bool> disconnected_{false};
@@ -452,8 +460,9 @@ namespace {
 
         std::array<std::uint8_t, 32768U> readChunk_{};
         std::vector<std::uint8_t> inbound_{};
-        std::deque<std::vector<std::uint8_t>> writeQueue_{};
+        std::deque<std::vector<std::uint8_t> > writeQueue_{};
     };
+
     [[nodiscard]] std::optional<ra::core::MouseButtonId> mapSdlButton(
         Uint8 sdlButton) noexcept {
         switch (sdlButton) {
@@ -554,7 +563,7 @@ int main(int argc, char *argv[]) {
     CliOptions options{};
     if (!parseArgs(argc, argv, options)) {
         std::cerr << "Usage: ra_viewer --token XXX-XXX-XXX [--host 127.0.0.1] "
-                  << "[--port 7443] [--tls-ca ca.pem] [--insecure-plain]\n";
+                << "[--port 7443] [--tls-ca ca.pem] [--insecure-plain]\n";
         return 1;
     }
 
@@ -587,7 +596,7 @@ int main(int argc, char *argv[]) {
     }
     if (renderer == nullptr) {
         std::cerr << "[viewer] SDL_CreateRenderer failed: " << SDL_GetError()
-                  << '\n';
+                << '\n';
         return 1;
     }
 

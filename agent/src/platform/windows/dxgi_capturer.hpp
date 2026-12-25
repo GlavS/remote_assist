@@ -1,13 +1,16 @@
 #pragma once
 
+#include <windows.h>
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
-
-#include <d3d11.h>
-#include <dxgi1_2.h>
+#include <atomic>
 
 #include "ra/core/dirty_region.hpp"
 #include "ra/core/screen_capturer.hpp"
@@ -34,6 +37,8 @@ namespace ra::agent::win {
         [[nodiscard]] std::optional<ra::core::FrameUpdate> captureNext(
             std::chrono::milliseconds timeoutMs) override;
 
+        void requestFullFrame() noexcept override;
+
     private:
         [[nodiscard]] bool initializeDeviceAndDuplication();
 
@@ -48,7 +53,8 @@ namespace ra::agent::win {
 
         std::int32_t width_{0};
         std::int32_t height_{0};
-        bool forceFullFrame_{true};
-        std::vector<std::uint8_t> metadataScratch_{};
+        std::atomic<bool> forceFullFrame_{true};
+
+        std::vector<RECT> metadataScratch_{};
     };
 } // namespace ra::agent::win

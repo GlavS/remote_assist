@@ -12,6 +12,7 @@
 #endif
 #include <boost/system/error_code.hpp>
 
+#include <iostream>
 #include <array>
 #include <deque>
 #include <span>
@@ -36,6 +37,19 @@ namespace ra::relay {
             }
             return raw;
         }
+
+        constexpr std::uint64_t kRequestFullFrameNonce = 0x524146554C4C4652ULL; // "RAFULLFR"
+
+        SharedBytes makeFullFrameRequest() {
+            auto raw = std::make_shared<std::vector<std::uint8_t> >();
+            const proto::ProtocolError serErr = proto::serializeMessage(
+                proto::PingMessage{.nonce = kRequestFullFrameNonce}, *raw);
+            if (serErr != proto::ProtocolError::None) {
+                return {};
+            }
+            return raw;
+        }
+
 
         std::string extractRemoteIp(const tcp::socket &sock) noexcept {
             boost::system::error_code ec;
@@ -168,14 +182,15 @@ namespace ra::relay {
             boost::system::error_code ignored;
 #if RA_ENABLE_TLS
             if (tlsStream_ != nullptr) {
+                (void) SSL_shutdown(tlsStream_->native_handle());
                 tlsStream_->lowest_layer().shutdown(tcp::socket::shutdown_both, ignored);
                 tlsStream_->lowest_layer().close(ignored);
             } else
 #endif
-            if (plainSocket_.has_value()) {
-                plainSocket_->shutdown(tcp::socket::shutdown_both, ignored);
-                plainSocket_->close(ignored);
-            }
+                if (plainSocket_.has_value()) {
+                    plainSocket_->shutdown(tcp::socket::shutdown_both, ignored);
+                    plainSocket_->close(ignored);
+                }
 
             const std::string tokenCopy = token_;
             const std::optional<SessionId> peerCopy = peerId_;
@@ -309,6 +324,9 @@ namespace ra::relay {
             const AttachResult attached =
                     server_.registry_.attach(handshake->token, handshake->role, id_);
             if (attached.status != AttachStatus::Attached) {
+                std::cerr << "[relay] Handshake rejected for token=" << handshake->token
+                        << " role=" << static_cast<unsigned>(handshake->role)
+                        << " status=" << static_cast<unsigned>(attached.status) << '\n';
                 return false;
             }
 
@@ -319,8 +337,16 @@ namespace ra::relay {
             if (attached.peerSessionId.has_value()) {
                 const SessionId peerId = *attached.peerSessionId;
                 pairWith(peerId);
-                if (auto peer = server_.findSession(peerId)) {
+                auto peer = server_.findSession(peerId);
+                if (peer) {
                     peer->pairWith(id_);
+                }
+                if (auto req = makeFullFrameRequest(); req && !req->empty()) {
+                    if (handshake->role == proto::ClientRole::Agent) {
+                        enqueueRawFrame(std::move(req));
+                    } else if (peer) {
+                        peer->enqueueRawFrame(std::move(req));
+                    }
                 }
             }
             return true;
@@ -333,7 +359,7 @@ namespace ra::relay {
 
             if (!peerId_.has_value()) {
                 if (pendingPrePairFrames_.size() >= server_.config_.maxPendingWriteFrames) {
-                    return false;
+                    pendingPrePairFrames_.pop_front();
                 }
                 pendingPrePairFrames_.push_back(std::move(copy));
                 return true;

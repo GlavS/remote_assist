@@ -1,0 +1,32 @@
+rm -rf build build-* cmake-build-*
+
+cmake -S . -B build-release \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DRA_ENABLE_TLS=ON \
+  -DBUILD_TESTING=ON
+cmake --build build-release -j
+ctest --test-dir build-release --output-on-failure
+
+cmake -S . -B build-win64 \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DRA_ENABLE_TLS=ON \
+  -DBUILD_TESTING=OFF
+cmake --build build-win64 --target ra_agent -j
+
+
+RA_PUBLIC_HOST="192.168.0.158" RA_PUBLIC_PORT="7443" \
+./build-release/relay/ra_relay \
+  --bind 0.0.0.0 --port 7443 \
+  --http-bind 0.0.0.0 --http-port 8080 \
+  --tls-cert lan-tls/relay-cert.pem \
+  --tls-key lan-tls/relay-key.pem
+
+./build-release/viewer/ra_viewer \
+  --host "192.168.0.158" \
+  --port 7443 \
+  --tls-ca lan-tls/relay-cert.pem \
+  --token <СВЕЖИЙ_ТОКЕН>
+
+cmake --build build-release -j
+cmake --build build-win64 --target ra_agent -j

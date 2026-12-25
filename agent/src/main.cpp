@@ -3,6 +3,8 @@
 #include <chrono>
 #include <csignal>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <exception>
 #include <iostream>
@@ -17,6 +19,10 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include <boost/asio.hpp>
 #if RA_ENABLE_TLS
@@ -43,6 +49,64 @@ namespace {
     namespace asio = boost::asio;
     using tcp = asio::ip::tcp;
 
+#ifdef _WIN32
+    LONG WINAPI raCrashFilter(EXCEPTION_POINTERS *ep) noexcept {
+        char buf[512]{};
+        const DWORD code =
+                ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0U;
+        void *addr =
+                ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+        HMODULE mod = nullptr;
+        char modName[MAX_PATH]{"unknown"};
+        std::uintptr_t offset = 0U;
+        if (addr != nullptr &&
+            GetModuleHandleExA(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCSTR>(addr),
+                &mod) &&
+            mod != nullptr) {
+            GetModuleFileNameA(mod, modName, MAX_PATH);
+            offset = reinterpret_cast<std::uintptr_t>(addr) -
+                     reinterpret_cast<std::uintptr_t>(mod);
+        }
+        const ULONG_PTR accessKind =
+                (ep && ep->ExceptionRecord && ep->ExceptionRecord->NumberParameters >= 2U)
+                    ? ep->ExceptionRecord->ExceptionInformation[0]
+                    : 0U;
+        const ULONG_PTR faultAddr =
+                (ep && ep->ExceptionRecord && ep->ExceptionRecord->NumberParameters >= 2U)
+                    ? ep->ExceptionRecord->ExceptionInformation[1]
+                    : 0U;
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "[CRASH] code=0x%08lX addr=%p mod=%s offset=0x%llX access=%llu fault=%p\n",
+            static_cast<unsigned long>(code),
+            addr,
+            modName,
+            static_cast<unsigned long long>(offset),
+            static_cast<unsigned long long>(accessKind),
+            reinterpret_cast<void *>(faultAddr));
+        std::fputs(buf, stderr);
+        std::fflush(stderr);
+
+        wchar_t exePath[MAX_PATH]{};
+        const DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        if (len > 0U && len < MAX_PATH) {
+            std::wstring logPath(exePath, len);
+            const std::size_t slash = logPath.find_last_of(L"\\/");
+            logPath = (slash == std::wstring::npos)
+                          ? L"ra_agent.log"
+                          : logPath.substr(0U, slash + 1U) + L"ra_agent.log";
+            if (FILE *fp = _wfopen(logPath.c_str(), L"ab")) {
+                std::fputs(buf, fp);
+                std::fclose(fp);
+            }
+        }
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+#endif
     class AgentClient final {
     public:
         static constexpr std::size_t kMaxInboundBuffer =
@@ -195,7 +259,6 @@ namespace {
             frameInFlight_ = true;
             enqueueRaw(OutboundItem{.bytes = std::move(encoded), .isFrame = true});
         }
-
         void stopCaptureThread() {
             stopCapture_.store(true);
             if (captureThread_.joinable()) {
@@ -229,13 +292,17 @@ namespace {
                     closeSocket();
                     return;
                 }
-                pumpNextCoalescedFrame();
+                if (!closing_) {
+                    pumpNextCoalescedFrame();
+                }
                 return;
             }
 
             auto handler = [this](const boost::system::error_code &ec,
                                   std::size_t /*bytesTransferred*/) {
                 if (ec) {
+                    std::cerr << "[agent] Write error: " << ec.value()
+                              << " (" << ec.message() << ")\n" << std::flush;
                     closeSocket();
                     return;
                 }
@@ -243,9 +310,6 @@ namespace {
                 writeQueue_.pop_front();
                 if (finishedFrame) {
                     frameInFlight_ = false;
-                    if (!closing_) {
-                        pumpNextCoalescedFrame();
-                    }
                 }
                 doWrite();
             };
@@ -265,9 +329,20 @@ namespace {
                 std::move(handler));
         }
 
+
         void doRead() {
             auto handler = [this](const boost::system::error_code &ec, std::size_t bytesRead) {
                 if (ec) {
+#if RA_ENABLE_TLS
+                    if (ec == asio::ssl::error::stream_truncated || ec == asio::error::eof) {
+                        std::cerr << "[agent] Peer closed TLS transport without close_notify\n"
+                                  << std::flush;
+                    } else
+#endif
+                    {
+                        std::cerr << "[agent] Read error: " << ec.value()
+                                  << " (" << ec.message() << ")\n" << std::flush;
+                    }
                     closeSocket();
                     return;
                 }
@@ -306,21 +381,31 @@ namespace {
                     break;
                 }
                 if (decoded.status == ra::proto::DecodeFrameStatus::Error) {
+                    std::cerr << "[agent] Frame decode error: "
+                              << static_cast<unsigned>(decoded.error) << '\n' << std::flush;
                     return false;
                 }
 
                 consumed += decoded.bytesConsumed;
                 const auto parsed = ra::proto::deserializeMessage(decoded.frame);
                 if (parsed.error != ra::proto::ProtocolError::None) {
+                    std::cerr << "[agent] Message deserialize error: "
+                              << static_cast<unsigned>(parsed.error) << '\n' << std::flush;
                     return false;
                 }
 
                 if (const auto *input = std::get_if<ra::proto::InputEventMessage>(&parsed.value)) {
                     injector_.inject(input->event);
-                } else if (std::holds_alternative<ra::proto::PingMessage>(parsed.value)) {
-                    enqueueControlMessage(ra::proto::ProtocolMessage{ra::proto::PongMessage{}});
+                } else if (const auto *ping =
+                               std::get_if<ra::proto::PingMessage>(&parsed.value)) {
+                    constexpr std::uint64_t kRequestFullFrameNonce = 0x524146554C4C4652ULL;
+                    if (ping->nonce == kRequestFullFrameNonce) {
+                        capturer_.requestFullFrame();
+                    }
+                    enqueueControlMessage(
+                        ra::proto::ProtocolMessage{ra::proto::PongMessage{.nonce = ping->nonce}});
                 } else if (std::holds_alternative<ra::proto::CloseSessionMessage>(parsed.value)) {
-                    std::cout << "[agent] Peer closed session\n";
+                    std::cout << "[agent] Peer closed session\n" << std::flush;
                     return false;
                 }
             }
@@ -375,8 +460,11 @@ namespace {
         bool closeAfterWrite_{false};
     };
 } // namespace
-
 int main(int argc, char *argv[]) {
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(raCrashFilter);
+#endif
+
     std::vector<std::string_view> argViews;
     argViews.reserve(static_cast<std::size_t>(argc > 1 ? argc - 1 : 0));
     for (int i = 1; i < argc; ++i) {
@@ -455,11 +543,11 @@ int main(int argc, char *argv[]) {
         client->start();
         std::cout << "[agent] Connected (" << (options.insecurePlain ? "PLAIN" : "TLS")
                 << ") to " << options.host << ':' << options.port
-                << " with token " << options.token << '\n';
+                << " with token " << options.token << '\n' << std::flush;
         io.run();
         return 0;
     } catch (const std::exception &ex) {
-        std::cerr << "[agent] Fatal: " << ex.what() << '\n';
+        std::cerr << "[agent] Fatal: " << ex.what() << '\n' << std::flush;
         return 1;
     }
 }

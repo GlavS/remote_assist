@@ -33,6 +33,9 @@ namespace ra::core {
             return ScreenSize{};
         }
 
+        virtual void requestFullFrame() noexcept {
+        }
+
         [[nodiscard]] virtual std::optional<FrameUpdate> captureNext(
             std::chrono::milliseconds timeoutMs) = 0;
     };
