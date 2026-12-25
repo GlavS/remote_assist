@@ -48,15 +48,14 @@ namespace ra::relay {
             std::ostringstream html;
             html << R"(<!doctype html><html lang="ru"><head><meta charset="utf-8">)"
                     << "<title>Remote Assist</title>"
-                    << R"(<meta http-equiv="refresh" content="0;url=remotehelper://start?token=)"
-                    << token << "\">"
+                    << R"(<meta http-equiv="refresh" content="0;url=)" << uri << R"(">)"
                     << "</head><body>"
                     << "<h1>Код доступа: " << token << "</h1>"
-                    << "<p><a href=\"remotehelper://start?token=" << token
-                    << "\">Запустить агент</a></p>"
+                    << R"(<p><a href=")" << uri << R"(">Запустить агент</a></p>)"
                     << "</body></html>";
             return html.str();
         }
+
 
         class HttpConnection : public std::enable_shared_from_this<HttpConnection> {
         public:

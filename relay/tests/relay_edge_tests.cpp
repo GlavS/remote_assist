@@ -236,12 +236,135 @@ namespace {
         serverThread.join();
         assert(registry.activeEntryCount() == 0U);
     }
+
+    constexpr std::uint64_t kRequestFullFrameNonce = 0x524146554C4C4652ULL;
+
+    void verifyFullFramePingOnPair(bool agentFirst) {
+        boost::asio::io_context serverIo;
+        SessionRegistry registry(std::chrono::seconds{60});
+        const std::string token = registry.issueToken();
+        assert(!token.empty());
+
+        RelayConfig cfg{};
+        cfg.bindAddress = "127.0.0.1";
+        cfg.port = 0U;
+        cfg.handshakeTimeout = std::chrono::seconds{5};
+
+        RelayServer server(serverIo, registry, cfg);
+        const std::uint16_t port = server.localPort();
+        assert(port != 0U);
+        server.start();
+
+        std::thread serverThread([&serverIo]() { serverIo.run(); });
+
+        {
+            boost::asio::io_context clientIo;
+            const boost::asio::ip::tcp::endpoint ep(
+                boost::asio::ip::make_address("127.0.0.1"),
+                port);
+
+            boost::asio::ip::tcp::socket agentSock(clientIo);
+            boost::asio::ip::tcp::socket viewerSock(clientIo);
+            agentSock.connect(ep);
+            viewerSock.connect(ep);
+
+            const auto agentHs =
+                    buildWireFrame(HandshakeMessage{ClientRole::Agent, token});
+            const auto viewerHs =
+                    buildWireFrame(HandshakeMessage{ClientRole::Viewer, token});
+
+            if (agentFirst) {
+                boost::asio::write(agentSock, boost::asio::buffer(agentHs));
+                boost::asio::write(viewerSock, boost::asio::buffer(viewerHs));
+            } else {
+                boost::asio::write(viewerSock, boost::asio::buffer(viewerHs));
+                boost::asio::write(agentSock, boost::asio::buffer(agentHs));
+            }
+
+            const auto pingWire = readSingleFrame(agentSock);
+            const auto decoded = ra::proto::tryDecodeFrame(pingWire);
+            assert(decoded.status == DecodeFrameStatus::Ok);
+            assert(decoded.frame.header.type == MessageType::Ping);
+
+            const auto msg = ra::proto::deserializeMessage(decoded.frame);
+            assert(msg.error == ProtocolError::None);
+            const auto *ping = std::get_if<PingMessage>(&msg.value);
+            assert(ping != nullptr);
+            assert(ping->nonce == kRequestFullFrameNonce);
+        }
+
+        server.stop();
+        serverThread.join();
+    }
+
+    void testPendingPrePairRingBufferEviction() {
+        boost::asio::io_context serverIo;
+        SessionRegistry registry(std::chrono::seconds{60});
+        const std::string token = registry.issueToken();
+        assert(!token.empty());
+
+        RelayConfig cfg{};
+        cfg.bindAddress = "127.0.0.1";
+        cfg.port = 0U;
+        cfg.handshakeTimeout = std::chrono::seconds{5};
+        cfg.maxPendingWriteFrames = 4U;
+
+        RelayServer server(serverIo, registry, cfg);
+        const std::uint16_t port = server.localPort();
+        assert(port != 0U);
+        server.start();
+
+        std::thread serverThread([&serverIo]() { serverIo.run(); });
+
+        {
+            boost::asio::io_context clientIo;
+            const boost::asio::ip::tcp::endpoint ep(
+                boost::asio::ip::make_address("127.0.0.1"),
+                port);
+
+            boost::asio::ip::tcp::socket agentSock(clientIo);
+            agentSock.connect(ep);
+            const auto agentHs =
+                    buildWireFrame(HandshakeMessage{ClientRole::Agent, token});
+            boost::asio::write(agentSock, boost::asio::buffer(agentHs));
+
+            // Отправляем 6 фреймов до прихода Viewer при лимите 4:
+            // nonce 1 и 2 должны вытесниться, останутся 3, 4, 5, 6.
+            for (std::uint64_t nonce = 1ULL; nonce <= 6ULL; ++nonce) {
+                const auto wire = buildWireFrame(PongMessage{.nonce = nonce});
+                boost::asio::write(agentSock, boost::asio::buffer(wire));
+            }
+
+            boost::asio::ip::tcp::socket viewerSock(clientIo);
+            viewerSock.connect(ep);
+            const auto viewerHs =
+                    buildWireFrame(HandshakeMessage{ClientRole::Viewer, token});
+            boost::asio::write(viewerSock, boost::asio::buffer(viewerHs));
+
+            for (std::uint64_t expected = 3ULL; expected <= 6ULL; ++expected) {
+                const auto wire = readSingleFrame(viewerSock);
+                const auto decoded = ra::proto::tryDecodeFrame(wire);
+                assert(decoded.status == DecodeFrameStatus::Ok);
+                const auto msg = ra::proto::deserializeMessage(decoded.frame);
+                assert(msg.error == ProtocolError::None);
+                const auto *pong = std::get_if<PongMessage>(&msg.value);
+                assert(pong != nullptr);
+                assert(pong->nonce == expected);
+            }
+        }
+
+        server.stop();
+        serverThread.join();
+    }
 } // namespace
 
 int main() {
     testHandshakeTimeout();
     testNonHandshakeFirstFrameRejected();
     testWriteQueueOverflowClosesSlowPeer();
+    verifyFullFramePingOnPair(true);
+    verifyFullFramePingOnPair(false);
+    testPendingPrePairRingBufferEviction();
     std::cout << "All relay edge tests passed.\n";
     return 0;
 }

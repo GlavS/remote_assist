@@ -62,7 +62,7 @@ namespace {
         if (addr != nullptr &&
             GetModuleHandleExA(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                 reinterpret_cast<LPCSTR>(addr),
                 &mod) &&
             mod != nullptr) {
@@ -241,24 +241,27 @@ namespace {
             msg.screenHeight = static_cast<std::uint16_t>(screenH);
             msg.update.dirtyRect = dirty;
 
-            if (ra::core::tryCompressBgraLz4(rawScratch_, compressedScratch_)) {
-                msg.compression = ra::proto::CompressionCodec::Lz4;
-                msg.update.pixelsBgra = compressedScratch_;
-            } else {
-                msg.compression = ra::proto::CompressionCodec::None;
-                msg.update.pixelsBgra = rawScratch_;
-            }
+            const bool usedLz4 =
+                    ra::core::tryCompressBgraLz4(rawScratch_, compressedScratch_);
+            auto &activeBuf = usedLz4 ? compressedScratch_ : rawScratch_;
+            msg.compression = usedLz4
+                                  ? ra::proto::CompressionCodec::Lz4
+                                  : ra::proto::CompressionCodec::None;
+            msg.update.pixelsBgra.swap(activeBuf);
 
+            ra::proto::ProtocolMessage protoMsg{std::move(msg)};
             std::vector<std::uint8_t> encoded{};
-            if (ra::proto::serializeMessage(
-                    ra::proto::ProtocolMessage{std::move(msg)}, encoded) !=
-                ra::proto::ProtocolError::None) {
+            const auto serErr = ra::proto::serializeMessage(protoMsg, encoded);
+            activeBuf.swap(
+                std::get<ra::proto::FrameUpdateMessage>(protoMsg).update.pixelsBgra);
+            if (serErr != ra::proto::ProtocolError::None) {
                 return;
             }
 
             frameInFlight_ = true;
             enqueueRaw(OutboundItem{.bytes = std::move(encoded), .isFrame = true});
         }
+
         void stopCaptureThread() {
             stopCapture_.store(true);
             if (captureThread_.joinable()) {
@@ -302,7 +305,7 @@ namespace {
                                   std::size_t /*bytesTransferred*/) {
                 if (ec) {
                     std::cerr << "[agent] Write error: " << ec.value()
-                              << " (" << ec.message() << ")\n" << std::flush;
+                            << " (" << ec.message() << ")\n" << std::flush;
                     closeSocket();
                     return;
                 }
@@ -336,12 +339,12 @@ namespace {
 #if RA_ENABLE_TLS
                     if (ec == asio::ssl::error::stream_truncated || ec == asio::error::eof) {
                         std::cerr << "[agent] Peer closed TLS transport without close_notify\n"
-                                  << std::flush;
+                                << std::flush;
                     } else
 #endif
                     {
                         std::cerr << "[agent] Read error: " << ec.value()
-                                  << " (" << ec.message() << ")\n" << std::flush;
+                                << " (" << ec.message() << ")\n" << std::flush;
                     }
                     closeSocket();
                     return;
@@ -382,7 +385,7 @@ namespace {
                 }
                 if (decoded.status == ra::proto::DecodeFrameStatus::Error) {
                     std::cerr << "[agent] Frame decode error: "
-                              << static_cast<unsigned>(decoded.error) << '\n' << std::flush;
+                            << static_cast<unsigned>(decoded.error) << '\n' << std::flush;
                     return false;
                 }
 
@@ -390,14 +393,14 @@ namespace {
                 const auto parsed = ra::proto::deserializeMessage(decoded.frame);
                 if (parsed.error != ra::proto::ProtocolError::None) {
                     std::cerr << "[agent] Message deserialize error: "
-                              << static_cast<unsigned>(parsed.error) << '\n' << std::flush;
+                            << static_cast<unsigned>(parsed.error) << '\n' << std::flush;
                     return false;
                 }
 
                 if (const auto *input = std::get_if<ra::proto::InputEventMessage>(&parsed.value)) {
                     injector_.inject(input->event);
                 } else if (const auto *ping =
-                               std::get_if<ra::proto::PingMessage>(&parsed.value)) {
+                        std::get_if<ra::proto::PingMessage>(&parsed.value)) {
                     constexpr std::uint64_t kRequestFullFrameNonce = 0x524146554C4C4652ULL;
                     if (ping->nonce == kRequestFullFrameNonce) {
                         capturer_.requestFullFrame();
@@ -459,6 +462,37 @@ namespace {
         bool closing_{false};
         bool closeAfterWrite_{false};
     };
+
+#ifdef _WIN32
+    [[nodiscard]] std::string resolveTlsCaPath(const std::string &configuredPath) {
+        if (!configuredPath.empty() &&
+            ((configuredPath.size() >= 2U && configuredPath[1] == ':') ||
+             configuredPath.starts_with("\\\\") ||
+             configuredPath.starts_with('/'))) {
+            return configuredPath;
+             }
+        wchar_t exePath[MAX_PATH]{};
+        const DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        if (len == 0U || len >= MAX_PATH) {
+            return configuredPath;
+        }
+        std::wstring dir(exePath, len);
+        const std::size_t slash = dir.find_last_of(L"\\/");
+        dir = (slash == std::wstring::npos) ? L"" : dir.substr(0U, slash + 1U);
+
+        const std::wstring candidate = configuredPath.empty()
+                                           ? (dir + L"ca.pem")
+                                           : (dir + std::wstring(configuredPath.begin(),
+                                                                 configuredPath.end()));
+        const DWORD attrs = GetFileAttributesW(candidate.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
+            return std::string(candidate.begin(), candidate.end());
+            }
+        return configuredPath;
+    }
+#endif
+
 } // namespace
 int main(int argc, char *argv[]) {
 #ifdef _WIN32
@@ -507,6 +541,17 @@ int main(int argc, char *argv[]) {
                 asio::ssl::context::no_sslv3 |
                 asio::ssl::context::no_tlsv1 |
                 asio::ssl::context::no_tlsv1_1);
+#ifdef _WIN32
+            const std::string effectiveCaFile = resolveTlsCaPath(options.tlsCaFile);
+#else
+            const std::string &effectiveCaFile = options.tlsCaFile;
+#endif
+            if (!effectiveCaFile.empty()) {
+                sslCtx.load_verify_file(effectiveCaFile);
+            } else {
+                sslCtx.set_default_verify_paths();
+            }
+
             if (!options.tlsCaFile.empty()) {
                 sslCtx.load_verify_file(options.tlsCaFile);
             } else {

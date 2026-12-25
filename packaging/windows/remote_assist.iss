@@ -11,6 +11,8 @@ PrivilegesRequired=admin
 [Files]
 Source: "build-win64\agent\ra_agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "build-win64\dist\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "build-win64\dist\ca.pem"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
 
 [Registry]
 Root: HKCR; Subkey: "remotehelper"; ValueType: string; ValueName: ""; ValueData: "URL:Remote Assist Protocol"; Flags: uninsdeletekey

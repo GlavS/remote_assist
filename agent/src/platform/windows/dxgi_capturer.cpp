@@ -77,7 +77,7 @@ namespace ra::agent::win {
     void DxgiScreenCapturer::releaseDuplication() noexcept {
         duplication_.reset();
         stagingTexture_.reset();
-        forceFullFrame_ = true;
+        forceFullFrame_.store(true, std::memory_order_release);
     }
 
     bool DxgiScreenCapturer::initializeDeviceAndDuplication() {
@@ -155,7 +155,7 @@ namespace ra::agent::win {
         duplication_->GetDesc(&desc);
         width_ = static_cast<std::int32_t>(desc.ModeDesc.Width);
         height_ = static_cast<std::int32_t>(desc.ModeDesc.Height);
-        forceFullFrame_ = true;
+        forceFullFrame_.store(true, std::memory_order_release);
 
         if (!ensureStagingTexture(width_, height_)) {
             releaseDuplication();
