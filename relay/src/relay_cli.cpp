@@ -29,12 +29,6 @@ namespace ra::relay {
                 if (!parsePort(args[++i], opts.port)) {
                     return {.ok = false, .error = "Invalid --port", .options = {}};
                 }
-            } else if (arg == "--http-bind" && i + 1U < args.size()) {
-                opts.httpBindAddress = std::string{args[++i]};
-            } else if (arg == "--http-port" && i + 1U < args.size()) {
-                if (!parsePort(args[++i], opts.httpPort)) {
-                    return {.ok = false, .error = "Invalid --http-port", .options = {}};
-                }
             } else if (arg == "--tls-cert" && i + 1U < args.size()) {
                 opts.tlsCertFile = std::string{args[++i]};
             } else if (arg == "--tls-key" && i + 1U < args.size()) {

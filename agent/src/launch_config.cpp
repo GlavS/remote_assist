@@ -166,9 +166,6 @@ namespace ra::agent {
             }
         }
 
-        if (cfg.token.empty()) {
-            return {.error = LaunchParseError::MissingToken, .config = {}};
-        }
         return {.error = LaunchParseError::None, .config = std::move(cfg)};
     }
 } // namespace ra::agent

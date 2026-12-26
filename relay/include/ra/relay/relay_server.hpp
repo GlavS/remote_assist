@@ -29,6 +29,8 @@ namespace ra::relay {
         std::string tlsKeyFile{};
         std::size_t maxFailedHandshakesPerIp{10U};
         std::chrono::seconds failedHandshakeWindow{60};
+        std::size_t maxIssuedTokensPerIp{20U};
+        std::chrono::seconds tokenIssueWindow{60};
     };
 
     class RelaySession;
@@ -62,6 +64,7 @@ namespace ra::relay {
         SessionRegistry &registry_;
         RelayConfig config_{};
         RateLimiter failedHandshakeLimiter_;
+        RateLimiter tokenIssueLimiter_;
 #if RA_ENABLE_TLS
         std::unique_ptr<boost::asio::ssl::context> sslContext_{};
 #endif

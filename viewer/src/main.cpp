@@ -477,10 +477,23 @@ namespace {
         }
     }
 
+
+    void updateWindowTitle(SDL_Window *window, ra::viewer::ScaleMode mode) {
+        const char *title = (mode == ra::viewer::ScaleMode::Fit)
+                                ? "Remote Assist Viewer [Fit]"
+                                : "Remote Assist Viewer [1:1]";
+        SDL_SetWindowTitle(window, title);
+    }
+
     void handleSdlEvent(const SDL_Event &event,
-                        const ra::viewer::ViewportRect &viewport,
+                        const ra::viewer::ViewportMapping &mapping,
+                        std::int32_t winW,
+                        std::int32_t winH,
                         std::int32_t remoteWidth,
                         std::int32_t remoteHeight,
+                        SDL_Window *window,
+                        ra::viewer::ScaleMode &scaleMode,
+                        ra::viewer::PanOffset &pan,
                         ViewerNetworkClient &network,
                         bool &running) {
         if (event.type == SDL_QUIT) {
@@ -490,7 +503,7 @@ namespace {
 
         if (event.type == SDL_MOUSEMOTION) {
             const auto pt = ra::viewer::mapWindowToRemote(
-                event.motion.x, event.motion.y, viewport, remoteWidth, remoteHeight);
+                event.motion.x, event.motion.y, mapping, remoteWidth, remoteHeight);
             if (pt.has_value()) {
                 network.sendInput(ra::core::MouseMove{pt->x, pt->y});
             }
@@ -500,7 +513,7 @@ namespace {
         if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
             const auto buttonId = mapSdlButton(event.button.button);
             const auto pt = ra::viewer::mapWindowToRemote(
-                event.button.x, event.button.y, viewport, remoteWidth, remoteHeight);
+                event.button.x, event.button.y, mapping, remoteWidth, remoteHeight);
             if (buttonId.has_value() && pt.has_value()) {
                 network.sendInput(ra::core::MouseMove{pt->x, pt->y});
                 network.sendInput(ra::core::MouseButton{
@@ -510,12 +523,51 @@ namespace {
             return;
         }
 
-        if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
-            event.key.repeat == 0) {
-            network.sendInput(ra::core::KeyEvent{
-                static_cast<std::uint32_t>(event.key.keysym.sym),
-                event.type == SDL_KEYDOWN
-            });
+        if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
+            const Uint16 mod = event.key.keysym.mod;
+            const bool ctrlAlt = (mod & KMOD_CTRL) != 0 && (mod & KMOD_ALT) != 0;
+            const SDL_Keycode sym = event.key.keysym.sym;
+
+            if (ctrlAlt && sym == SDLK_1) {
+                if (event.type == SDL_KEYDOWN && event.key.repeat == 0) {
+                    scaleMode = (scaleMode == ra::viewer::ScaleMode::Fit)
+                                    ? ra::viewer::ScaleMode::PixelToPixel
+                                    : ra::viewer::ScaleMode::Fit;
+                    pan = ra::viewer::clampPan(
+                        pan.x, pan.y, winW, winH, remoteWidth, remoteHeight);
+                    updateWindowTitle(window, scaleMode);
+                }
+                return;
+            }
+
+            if (ctrlAlt && scaleMode == ra::viewer::ScaleMode::PixelToPixel &&
+                (sym == SDLK_LEFT || sym == SDLK_RIGHT ||
+                 sym == SDLK_UP || sym == SDLK_DOWN)) {
+                if (event.type == SDL_KEYDOWN) {
+                    constexpr std::int32_t kKeyPanStep = 64;
+                    std::int32_t nextX = pan.x;
+                    std::int32_t nextY = pan.y;
+                    if (sym == SDLK_LEFT) {
+                        nextX -= kKeyPanStep;
+                    } else if (sym == SDLK_RIGHT) {
+                        nextX += kKeyPanStep;
+                    } else if (sym == SDLK_UP) {
+                        nextY -= kKeyPanStep;
+                    } else if (sym == SDLK_DOWN) {
+                        nextY += kKeyPanStep;
+                    }
+                    pan = ra::viewer::clampPan(
+                        nextX, nextY, winW, winH, remoteWidth, remoteHeight);
+                }
+                return;
+            }
+
+            if (event.key.repeat == 0) {
+                network.sendInput(ra::core::KeyEvent{
+                    static_cast<std::uint32_t>(sym),
+                    event.type == SDL_KEYDOWN
+                });
+            }
         }
     }
 
@@ -574,13 +626,14 @@ int main(int argc, char *argv[]) {
     }
 
     UniqueWindow window{
-        SDL_CreateWindow("Remote Assist Viewer",
+        SDL_CreateWindow("Remote Assist Viewer [Fit]",
                          SDL_WINDOWPOS_CENTERED,
                          SDL_WINDOWPOS_CENTERED,
                          960,
                          540,
                          SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN)
     };
+
     if (window == nullptr) {
         std::cerr << "[viewer] SDL_CreateWindow failed: " << SDL_GetError() << '\n';
         return 1;
@@ -614,19 +667,47 @@ int main(int argc, char *argv[]) {
     UniqueTexture texture{};
     std::int32_t remoteWidth = 0;
     std::int32_t remoteHeight = 0;
+    auto scaleMode = ra::viewer::ScaleMode::Fit;
+    ra::viewer::PanOffset pan{};
 
     bool running = true;
     while (running && !network.isDisconnected()) {
         int winW = 0;
         int winH = 0;
         SDL_GetWindowSize(window.get(), &winW, &winH);
-        const auto viewport = ra::viewer::computeLetterboxRect(
-            winW, winH, remoteWidth, remoteHeight);
+        pan = ra::viewer::clampPan(pan.x, pan.y, winW, winH, remoteWidth, remoteHeight);
+        const auto mapping = ra::viewer::computeViewportMapping(
+            scaleMode, winW, winH, remoteWidth, remoteHeight, pan);
 
         SDL_Event event{};
         while (SDL_PollEvent(&event) != 0) {
             handleSdlEvent(
-                event, viewport, remoteWidth, remoteHeight, network, running);
+                event,
+                mapping,
+                winW,
+                winH,
+                remoteWidth,
+                remoteHeight,
+                window.get(),
+                scaleMode,
+                pan,
+                network,
+                running);
+        }
+
+        if (scaleMode == ra::viewer::ScaleMode::PixelToPixel &&
+            (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MOUSE_FOCUS) != 0U) {
+            int mouseX = 0;
+            int mouseY = 0;
+            SDL_GetMouseState(&mouseX, &mouseY);
+            const std::int32_t dx =
+                    ra::viewer::computeEdgePanAxisDelta(mouseX, winW, 28, 18);
+            const std::int32_t dy =
+                    ra::viewer::computeEdgePanAxisDelta(mouseY, winH, 28, 18);
+            if (dx != 0 || dy != 0) {
+                pan = ra::viewer::clampPan(
+                    pan.x + dx, pan.y + dy, winW, winH, remoteWidth, remoteHeight);
+            }
         }
 
         const auto pending = frameQueue.drain();
@@ -638,16 +719,26 @@ int main(int argc, char *argv[]) {
         SDL_SetRenderDrawColor(renderer.get(), 16, 16, 20, 255);
         SDL_RenderClear(renderer.get());
         if (texture != nullptr) {
-            const auto drawRect = ra::viewer::computeLetterboxRect(
-                winW, winH, remoteWidth, remoteHeight);
-            const SDL_Rect dst{
-                drawRect.x, drawRect.y, drawRect.width, drawRect.height
+            const auto drawMapping = ra::viewer::computeViewportMapping(
+                scaleMode, winW, winH, remoteWidth, remoteHeight, pan);
+            const SDL_Rect src{
+                drawMapping.src.x,
+                drawMapping.src.y,
+                drawMapping.src.width,
+                drawMapping.src.height
             };
-            SDL_RenderCopy(renderer.get(), texture.get(), nullptr, &dst);
+            const SDL_Rect dst{
+                drawMapping.dst.x,
+                drawMapping.dst.y,
+                drawMapping.dst.width,
+                drawMapping.dst.height
+            };
+            SDL_RenderCopy(renderer.get(), texture.get(), &src, &dst);
         }
         SDL_RenderPresent(renderer.get());
         SDL_Delay(8);
     }
+
 
     network.shutdown();
     return 0;

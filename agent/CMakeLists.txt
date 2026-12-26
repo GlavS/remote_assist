@@ -65,6 +65,7 @@ if (WIN32)
     target_link_libraries(ra_agent PRIVATE
             d3d11
             dxgi
+            gdi32
             user32
             ws2_32
             mswsock

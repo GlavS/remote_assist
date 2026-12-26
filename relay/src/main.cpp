@@ -1,7 +1,6 @@
 #include "ra/relay/relay_cli.hpp"
 #include "ra/relay/relay_server.hpp"
 #include "ra/relay/session_registry.hpp"
-#include "ra/relay/token_http_server.hpp"
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/signal_set.hpp>
@@ -23,7 +22,6 @@ int main(int argc, char *argv[]) {
     if (!parsed.ok) {
         std::cerr << parsed.error << '\n'
                 << "Usage: ra_relay [--bind 127.0.0.1] [--port 7443] "
-                << "[--http-bind 127.0.0.1] [--http-port 8080] "
                 << "(--tls-cert cert.pem --tls-key key.pem | --insecure-plain)\n";
         return 1;
     }
@@ -41,21 +39,17 @@ int main(int argc, char *argv[]) {
         relayConfig.tlsKeyFile = cli.tlsKeyFile;
 
         ra::relay::RelayServer relayServer(io, registry, relayConfig);
-        ra::relay::TokenHttpServer httpServer(io, registry, cli.httpBindAddress, cli.httpPort);
 
         boost::asio::signal_set signals(io, SIGINT, SIGTERM);
         signals.async_wait([&](const boost::system::error_code &, int) {
-            httpServer.stop();
             relayServer.stop();
             io.stop();
         });
 
         relayServer.start();
-        httpServer.start();
 
         std::cout << "ra_relay TCP (" << (relayConfig.useTls ? "TLS" : "PLAIN") << "): "
-                << cli.bindAddress << ':' << relayServer.localPort()
-                << ", HTTP: " << cli.httpBindAddress << ':' << httpServer.localPort() << '\n';
+                << cli.bindAddress << ':' << relayServer.localPort() << '\n';
 
         io.run();
         return 0;
