@@ -10,10 +10,8 @@ Group=remoteassist
 ExecStart=/opt/remote-assist/bin/ra_relay \
     --bind 0.0.0.0 \
     --port 7443 \
-    --http-bind 127.0.0.1 \
-    --http-port 8080 \
-    --tls-cert /etc/letsencrypt/live/assist.example.org/fullchain.pem \
-    --tls-key /etc/letsencrypt/live/assist.example.org/privkey.pem
+    --tls-cert /opt/remote-assist/tls/relay-cert.pem \
+    --tls-key /opt/remote-assist/tls/relay-key.pem
 Restart=on-failure
 RestartSec=3s
 
