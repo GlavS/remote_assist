@@ -9,7 +9,6 @@ add_library(ra_relay_lib STATIC
         src/relay_cli.cpp
         src/session_registry.cpp
         src/relay_server.cpp
-        src/token_http_server.cpp
 )
 add_library(ra::relay_lib ALIAS ra_relay_lib)
 
@@ -58,16 +57,6 @@ if (BUILD_TESTING)
             ra_compiler_flags
     )
     add_test(NAME ra_relay_tests COMMAND ra_relay_tests)
-
-    add_executable(ra_token_http_tests
-            tests/token_http_tests.cpp
-    )
-    target_link_libraries(ra_token_http_tests
-            PRIVATE
-            ra::relay_lib
-            ra_compiler_flags
-    )
-    add_test(NAME ra_token_http_tests COMMAND ra_token_http_tests)
 
     add_executable(ra_relay_edge_tests
             tests/relay_edge_tests.cpp
