@@ -57,6 +57,19 @@ int main() {
     RA_REQUIRE(cliTlsPreserved.config.port == "8443");
     RA_REQUIRE(cliTlsPreserved.config.token == "555-666-777");
 
+    constexpr std::array<std::string_view, 4U> autoTokenArgs{
+        "--host",
+        "203.0.113.10",
+        "--port",
+        "7443",
+    };
+    const auto cliAutoToken = ra::agent::parseLaunchArgs(autoTokenArgs);
+    RA_REQUIRE(cliAutoToken.ok());
+    RA_REQUIRE(cliAutoToken.config.token.empty());
+    RA_REQUIRE(cliAutoToken.config.host == "203.0.113.10");
+    RA_REQUIRE(cliAutoToken.config.port == "7443");
+
+
     std::cout << "All ra_agent_launch tests passed.\n";
     return 0;
 }

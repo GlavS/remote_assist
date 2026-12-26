@@ -39,6 +39,7 @@
 #include "ra/proto/messages.hpp"
 
 #ifdef _WIN32
+#include "platform/windows/code_window.hpp"
 #include "platform/windows/dxgi_capturer.hpp"
 #include "platform/windows/win_input_injector.hpp"
 #else
@@ -143,13 +144,21 @@ namespace {
 #endif
 
         ~AgentClient() {
+#ifdef _WIN32
+            codeWindow_.close();
+#endif
             stopCaptureThread();
         }
+
 
         void start() {
             ra::proto::HandshakeMessage handshake{};
             handshake.role = ra::proto::ClientRole::Agent;
             handshake.token = token_;
+            if (!token_.empty()) {
+                presentAccessCode(token_);
+            }
+
             enqueueControlMessage(ra::proto::ProtocolMessage{std::move(handshake)});
 
             doRead();
@@ -397,7 +406,13 @@ namespace {
                     return false;
                 }
 
-                if (const auto *input = std::get_if<ra::proto::InputEventMessage>(&parsed.value)) {
+                if (const auto *handshake =
+                        std::get_if<ra::proto::HandshakeMessage>(&parsed.value)) {
+                    if (!handshake->token.empty()) {
+                        token_ = handshake->token;
+                        presentAccessCode(token_);
+                    }
+                } else if (const auto *input = std::get_if<ra::proto::InputEventMessage>(&parsed.value)) {
                     injector_.inject(input->event);
                 } else if (const auto *ping =
                         std::get_if<ra::proto::PingMessage>(&parsed.value)) {
@@ -437,6 +452,16 @@ namespace {
             }
         }
 
+        void presentAccessCode(const std::string &code) {
+            std::cout << "[agent] Access code: " << code << '\n' << std::flush;
+#ifdef _WIN32
+            codeWindow_.show(code);
+#endif
+        }
+
+#ifdef _WIN32
+        ra::agent::win::AccessCodeWindow codeWindow_{};
+#endif
         asio::io_context &io_;
         std::optional<tcp::socket> plainSocket_{};
 #if RA_ENABLE_TLS
@@ -470,7 +495,7 @@ namespace {
              configuredPath.starts_with("\\\\") ||
              configuredPath.starts_with('/'))) {
             return configuredPath;
-             }
+        }
         wchar_t exePath[MAX_PATH]{};
         const DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
         if (len == 0U || len >= MAX_PATH) {
@@ -488,11 +513,10 @@ namespace {
         if (attrs != INVALID_FILE_ATTRIBUTES &&
             (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
             return std::string(candidate.begin(), candidate.end());
-            }
+        }
         return configuredPath;
     }
 #endif
-
 } // namespace
 int main(int argc, char *argv[]) {
 #ifdef _WIN32
@@ -507,11 +531,12 @@ int main(int argc, char *argv[]) {
 
     const auto parsed = ra::agent::parseLaunchArgs(argViews);
     if (!parsed.ok()) {
-        std::cerr << "Usage: ra_agent --token XXX-XXX-XXX [--host 127.0.0.1] [--port 7443] "
+        std::cerr << "Usage: ra_agent [--token XXX-XXX-XXX] [--host 127.0.0.1] [--port 7443] "
                 << "[--tls-ca ca.pem] [--insecure-plain]\n"
                 << "   or: ra_agent \"remotehelper://start?token=XXX-XXX-XXX\"\n";
         return 1;
     }
+
 
     const auto &options = parsed.config;
     try {

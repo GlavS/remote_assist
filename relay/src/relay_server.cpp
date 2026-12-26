@@ -56,6 +56,21 @@ namespace ra::relay {
             const auto ep = sock.remote_endpoint(ec);
             return ec ? std::string{"unknown"} : ep.address().to_string();
         }
+
+        // В анонимном namespace (relay/src/relay_server.cpp):
+        SharedBytes makeHandshakeAck(const std::string &token) {
+            auto raw = std::make_shared<std::vector<std::uint8_t> >();
+            const proto::ProtocolError serErr = proto::serializeMessage(
+                proto::HandshakeMessage{
+                    .role = proto::ClientRole::Agent,
+                    .token = token,
+                },
+                *raw);
+            if (serErr != proto::ProtocolError::None) {
+                return {};
+            }
+            return raw;
+        }
     } // namespace
 
     class RelaySession : public std::enable_shared_from_this<RelaySession> {
@@ -321,10 +336,28 @@ namespace ra::relay {
                 return false;
             }
 
+            std::string effectiveToken = handshake->token;
+            const bool requestedNewToken = effectiveToken.empty();
+            if (requestedNewToken) {
+                if (handshake->role != proto::ClientRole::Agent) {
+                    std::cerr << "[relay] Handshake rejected: empty token for non-Agent role\n";
+                    return false;
+                }
+                if (!server_.tokenIssueLimiter_.allow(remoteIp_)) {
+                    std::cerr << "[relay] Token issue rate limit exceeded for ip="
+                            << remoteIp_ << '\n';
+                    return false;
+                }
+                effectiveToken = server_.registry_.issueToken();
+                if (effectiveToken.empty()) {
+                    return false;
+                }
+            }
+
             const AttachResult attached =
-                    server_.registry_.attach(handshake->token, handshake->role, id_);
+                    server_.registry_.attach(effectiveToken, handshake->role, id_);
             if (attached.status != AttachStatus::Attached) {
-                std::cerr << "[relay] Handshake rejected for token=" << handshake->token
+                std::cerr << "[relay] Handshake rejected for token=" << effectiveToken
                         << " role=" << static_cast<unsigned>(handshake->role)
                         << " status=" << static_cast<unsigned>(attached.status) << '\n';
                 return false;
@@ -332,7 +365,15 @@ namespace ra::relay {
 
             handshakeCompleted_ = true;
             handshakeTimer_.cancel();
-            token_ = handshake->token;
+            token_ = effectiveToken;
+
+            if (requestedNewToken) {
+                auto ack = makeHandshakeAck(token_);
+                if (!ack || ack->empty()) {
+                    return false;
+                }
+                enqueueRawFrame(std::move(ack));
+            }
 
             if (attached.peerSessionId.has_value()) {
                 const SessionId peerId = *attached.peerSessionId;
@@ -351,6 +392,7 @@ namespace ra::relay {
             }
             return true;
         }
+
 
         bool forwardRawFrame(std::span<const std::uint8_t> rawFrame) {
             auto copy = std::make_shared<std::vector<std::uint8_t> >(
@@ -439,6 +481,9 @@ namespace ra::relay {
           failedHandshakeLimiter_(
               config_.maxFailedHandshakesPerIp,
               config_.failedHandshakeWindow),
+          tokenIssueLimiter_(
+              config_.maxIssuedTokensPerIp,
+              config_.tokenIssueWindow),
           acceptor_(io) {
         if (config_.useTls) {
 #if RA_ENABLE_TLS
