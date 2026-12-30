@@ -10,11 +10,21 @@ ra_agent (Windows / Linux mock) ──TLS:7443──► ra_relay RelayServer ◄
                                              SessionRegistry (TTL 180s)
 ```
 
-- **`core` (`ra::core`)** — интерфейсы `IScreenCapturer` и `IInputInjector`, объединение грязных регионов (`DirtyRegionAccumulator`, `ShadowFramebuffer`) и сжатие `BGRA` через LZ4 с автоматическим откатом на `None`.
+- **`core` (`ra::core`)** — интерфейсы `IScreenCapturer` и `IInputInjector`, объединение грязных регионов (`DirtyRegionAccumulator`, `ShadowFramebuffer`), сжатие `BGRA` через `libjpeg-turbo` (`CompressionCodec::Jpeg`, `TJSAMP_420`, качество по умолчанию `75`) с автоматическим откатом на LZ4 (`CompressionCodec::Lz4`) и `None`.
 - **`proto` (`ra::proto`)** — бинарный протокол с 8-байтным big-endian заголовком (`kFrameMagic = 0x5241`, версия `1`, лимит payload `16 MiB`) и потоковым декодером `tryDecodeFrame`.
-- **`relay` (`ra::relay_lib`, `ra_relay`)** — асинхронный релей на Boost.Asio (`strand`), одноразовые токены `XXX-XXX-XXX`, выдача кода по пустому `HandshakeMessage` от `Agent` и `RateLimiter` по IP.
-- **`agent` (`ra::agent_config`, `ra_agent`)** — парсер аргументов запуска, окно показа кода доступа (`WS_EX_TOPMOST`), на Windows — DXGI Desktop Duplication и WinAPI `SendInput`, на Linux — динамический mock (`640x360`).
-- **`viewer` (`ra::viewer_viewport`, `ra_viewer`)** — клиент оператора на SDL2 с режимами `Fit` и `1:1` (`Ctrl+Alt+1`), пересчётом координат мыши и распаковкой `CompressionCodec::Lz4`.
+- **`relay` (`ra::relay_lib`, `ra_relay`)** — асинхронный релей на Boost.Asio (`strand`), одноразовые токены `XXX-XXX-XXX`, выдача кода по пустому `HandshakeMessage` от `Agent` и `RateLimiter` по IP (пересылает сырые фреймы без перекодирования).
+- **`agent` (`ra::agent_config`, `ra_agent`)** — парсер аргументов запуска, окно показа кода доступа (`WS_EX_TOPMOST`), интервал опроса захвата `16 ms`, на Windows — DXGI Desktop Duplication (`CopySubresourceRegion` по `dirtyRect`) и WinAPI `SendInput`, на Linux — динамический mock (`640x360`).
+- **`viewer` (`ra::viewer_viewport`, `ra_viewer`)** — клиент оператора на SDL2 с режимами `Fit` и `1:1`, ограниченной очередью входящих кадров (`3`), пересчётом координат мыши и распаковкой `CompressionCodec::Jpeg` и `CompressionCodec::Lz4`.
+
+## Зависимости на Ubuntu / Debian
+
+```bash
+sudo apt update && sudo apt install -y \
+  cmake g++ pkg-config \
+  libboost-dev liblz4-dev libturbojpeg0-dev libssl-dev libsdl2-dev
+```
+
+Для сборки только `ra_relay` на VPS без `libsdl2-dev` пакет `libsdl2-dev` можно пропустить (`-DRA_BUILD_VIEWER=OFF`). Для кросс-сборки Windows-агента (`MinGW-w64`) скрипт `scripts/prepare_mingw_sysroot.sh` собирает `libturbojpeg.a` статически (`-DENABLE_STATIC=ON -DENABLE_SHARED=OFF`), поэтому состав DLL в `build-win64/dist/` не меняется.
 
 ## Сборка и тесты на Linux
 
@@ -52,3 +62,39 @@ cmake --build build-relay --target ra_relay -j
 ```
 
 Для TLS передайте `--tls-cert` и `--tls-key` в `ra_relay`, а в `ra_agent` и `ra_viewer` — `--tls-ca ca.pem` вместо `--insecure-plain` (на Windows `ca.pem` рядом с `ra_agent.exe` подхватывается автоматически).
+
+## Управление в `ra_viewer`
+
+- **`Ctrl+Alt+1`** — переключение режима масштабирования `Fit` / `1:1` (текущий режим отображается в заголовке окна).
+- **`Alt+Shift+Стрелки`** — прокрутка удалённого экрана в режиме `1:1` (заменяет `Ctrl+Alt+Стрелки`, который перехватывается в GNOME/Ubuntu, и не мешает `Ctrl+Shift+Стрелки` в Windows).
+- **Edge panning** — плавная прокрутка при уводе курсора в полосу `28 px` у края окна в режиме `1:1`.
+
+## Бенчмарк графического bandwidth и замер трафика на VPS
+
+Сборка и сравнение `Lz4` против `Jpeg` (`1920x1080`, сценарии `calm_desktop` и `two_corners`; бинарник не входит в быстрый `ctest`):
+
+```bash
+cmake --build build-release --target ra_bandwidth_bench -j
+./build-release/relay/ra_bandwidth_bench --host 127.0.0.1 --port 0 --codec lz4 --frames 30
+./build-release/relay/ra_bandwidth_bench --host 127.0.0.1 --port 0 --codec jpeg --quality 75 --frames 30
+```
+
+Прогон против внешнего `ra_relay` в локальной сети (TLS):
+
+```bash
+./build-release/relay/ra_bandwidth_bench \
+  --host 192.168.0.158 --port 7443 \
+  --tls-ca lan-tls/relay-cert.pem \
+  --codec jpeg --quality 75 --frames 30
+```
+
+Замер дельты `RX / TX` (в байтах) на сетевом интерфейсе VPS за 10 секунд и просмотр активных TCP-сессий на порту `7443`:
+
+```bash
+IFACE=\$(ip route show default | awk '{print \$5; exit}')
+awk -v dev="\$IFACE:" '\$1 == dev {print \$2, \$10}' /proc/net/dev
+sleep 10
+awk -v dev="\$IFACE:" '\$1 == dev {print \$2, \$10}' /proc/net/dev
+
+sudo ss -tin sport = :7443
+```

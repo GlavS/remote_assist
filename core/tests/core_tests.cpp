@@ -5,6 +5,7 @@
 
 #include "ra/core/dirty_region.hpp"
 #include "ra/core/lz4_codec.hpp"
+#include "ra/core/jpeg_codec.hpp"
 
 namespace {
     void require(bool condition, const char *expr, int line) {
@@ -100,11 +101,61 @@ namespace {
         RA_REQUIRE(outBgra.front() == 0x11U);
         RA_REQUIRE(outBgra.back() == 0x99U);
     }
+
+        void testJpegRoundTripAndValidation() {
+        const ra::core::Rect rect{.x = 0, .y = 0, .width = 64, .height = 64};
+        const auto byteCount =
+                static_cast<std::size_t>(rect.width) *
+                static_cast<std::size_t>(rect.height) * 4U;
+
+        std::vector<std::uint8_t> bgra(byteCount, 0x40U);
+        for (std::size_t i = 3U; i < bgra.size(); i += 4U) {
+            bgra[i] = 0xFFU;
+        }
+
+        std::vector<std::uint8_t> encoded;
+        RA_REQUIRE(ra::core::tryCompressBgraJpeg(rect, bgra, encoded, 75));
+        RA_REQUIRE(encoded.size() < bgra.size());
+
+        std::vector<std::uint8_t> decoded;
+        RA_REQUIRE(ra::core::decompressBgraJpeg(rect, encoded, decoded) ==
+            ra::core::CodecStatus::Ok);
+        RA_REQUIRE(decoded.size() == byteCount);
+
+        // Поддельный rawSize (защита от decompression bomb)
+        auto spoofed = encoded;
+        spoofed[0] = 0x00U;
+        spoofed[1] = 0xFFU;
+        spoofed[2] = 0x00U;
+        spoofed[3] = 0x00U;
+        RA_REQUIRE(ra::core::decompressBgraJpeg(rect, spoofed, decoded) ==
+            ra::core::CodecStatus::RawSizeMismatch);
+
+        // Повреждённый JPEG-поток после валидного 4-байтного заголовка
+        std::vector<std::uint8_t> corrupted(encoded.begin(), encoded.begin() + 4);
+        corrupted.insert(corrupted.end(), {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01});
+        RA_REQUIRE(ra::core::decompressBgraJpeg(rect, corrupted, decoded) ==
+            ra::core::CodecStatus::CorruptedStream);
+
+
+        // Несоответствие размеров rect и JPEG-заголовка
+        const ra::core::Rect otherRect{.x = 0, .y = 0, .width = 32, .height = 64};
+        std::vector<std::uint8_t> wrongSize = encoded;
+        const auto otherBytes = static_cast<std::uint32_t>(32U * 64U * 4U);
+        wrongSize[0] = static_cast<std::uint8_t>((otherBytes >> 24U) & 0xFFU);
+        wrongSize[1] = static_cast<std::uint8_t>((otherBytes >> 16U) & 0xFFU);
+        wrongSize[2] = static_cast<std::uint8_t>((otherBytes >> 8U) & 0xFFU);
+        wrongSize[3] = static_cast<std::uint8_t>(otherBytes & 0xFFU);
+        RA_REQUIRE(ra::core::decompressBgraJpeg(otherRect, wrongSize, decoded) ==
+            ra::core::CodecStatus::InvalidDimensions);
+    }
+
 } // namespace
 
 int main() {
     testLz4RoundTripAndFallback();
     testDirtyRegionCoalescing();
+    testJpegRoundTripAndValidation();
     std::cout << "All ra_core tests passed.\n";
     return 0;
 }

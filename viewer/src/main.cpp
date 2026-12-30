@@ -540,7 +540,9 @@ namespace {
                 return;
             }
 
-            if (ctrlAlt && scaleMode == ra::viewer::ScaleMode::PixelToPixel &&
+            const bool altShift = (mod & KMOD_ALT) != 0 && (mod & KMOD_SHIFT) != 0;
+
+            if (altShift && scaleMode == ra::viewer::ScaleMode::PixelToPixel &&
                 (sym == SDLK_LEFT || sym == SDLK_RIGHT ||
                  sym == SDLK_UP || sym == SDLK_DOWN)) {
                 if (event.type == SDL_KEYDOWN) {

@@ -155,12 +155,36 @@ namespace {
         RA_REQUIRE(!msg4.ok());
         RA_REQUIRE(msg4.error == ra::proto::ProtocolError::InvalidEnumValue);
     }
+
+    void testJpegCodecRoundTrip() {
+        const ra::proto::FrameUpdateMessage jpegMsg{
+            .screenWidth = 1920U,
+            .screenHeight = 1080U,
+            .compression = ra::proto::CompressionCodec::Jpeg,
+            .update = ra::core::FrameUpdate{
+                .dirtyRect = ra::core::Rect{.x = 0, .y = 0, .width = 64, .height = 64},
+                .pixelsBgra = {0x00, 0x00, 0x40, 0x00, 0xFF, 0xD8, 0xFF, 0xD9},
+            },
+        };
+        std::vector<std::uint8_t> wire;
+        RA_REQUIRE(ra::proto::serializeMessage(jpegMsg, wire) == ra::proto::ProtocolError::None);
+
+        const auto decoded = ra::proto::tryDecodeFrame(wire);
+        RA_REQUIRE(decoded.status == ra::proto::DecodeFrameStatus::Ok);
+        const auto msg = ra::proto::deserializeMessage(decoded.frame);
+        RA_REQUIRE(msg.ok());
+        const auto &out = std::get<ra::proto::FrameUpdateMessage>(msg.value);
+        RA_REQUIRE(out.compression == ra::proto::CompressionCodec::Jpeg);
+        RA_REQUIRE(out.update.pixelsBgra == jpegMsg.update.pixelsBgra);
+    }
+
 } // namespace
 
 int main() {
     testRoundTripAllMessages();
     testByteByBytePartialReads();
     testCorruptedHeadersAndEnums();
+    testJpegCodecRoundTrip();
     std::cout << "All ra_proto tests passed.\n";
     return 0;
 }

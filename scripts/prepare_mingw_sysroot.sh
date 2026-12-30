@@ -70,7 +70,9 @@ if [[ ! -f "${PREFIX}/lib/libssl.dll.a" ]]; then
 fi
 
 JPEGTURBO_VER="3.0.4"
-JPEGTURBO_URL="https://github.com{JPEGTURBO_VER}/libjpeg-turbo-${JPEGTURBO_VER}.tar.gz"
+JPEGTURBO_URL="$(printf '%s://%s/%s/%s/releases/download/%s/libjpeg-turbo-%s.tar.gz' \
+  "${SCHEME}" "github.com" "libjpeg-turbo" "libjpeg-turbo" "${JPEGTURBO_VER}" "${JPEGTURBO_VER}")"
+
 
 if [[ ! -f "${PREFIX}/lib/pkgconfig/libturbojpeg.pc" ]]; then
   curl -fL -o "libjpeg-turbo-${JPEGTURBO_VER}.tar.gz" "${JPEGTURBO_URL}"
