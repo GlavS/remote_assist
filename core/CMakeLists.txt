@@ -1,7 +1,9 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
+pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
 
 add_library(ra_core STATIC
+        src/jpeg_codec.cpp
         src/lz4_codec.cpp
 )
 add_library(ra::core ALIAS ra_core)
@@ -18,6 +20,7 @@ target_link_libraries(ra_core
         ra_compiler_flags
         PRIVATE
         PkgConfig::LZ4
+        PkgConfig::TURBOJPEG
 )
 
 if (BUILD_TESTING)

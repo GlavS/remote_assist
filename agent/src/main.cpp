@@ -267,7 +267,6 @@ namespace {
                 return;
             }
 
-            frameInFlight_ = true;
             const std::uint64_t rawBytes =
     static_cast<std::uint64_t>(dirty.width) *
     static_cast<std::uint64_t>(dirty.height) * 4ULL;

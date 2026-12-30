@@ -77,4 +77,12 @@ if (BUILD_TESTING)
             ra_compiler_flags
     )
     add_test(NAME ra_security_tests COMMAND ra_security_tests)
+    add_executable(ra_bandwidth_bench
+            tests/bandwidth_bench.cpp
+    )
+    target_link_libraries(ra_bandwidth_bench
+            PRIVATE
+            ra::relay_lib
+            ra_compiler_flags
+    )
 endif ()

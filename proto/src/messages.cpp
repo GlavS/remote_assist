@@ -167,7 +167,8 @@ namespace ra::proto {
         [[nodiscard]] bool isValidCodec(std::uint8_t raw) noexcept {
             return raw == static_cast<std::uint8_t>(CompressionCodec::None) ||
                    raw == static_cast<std::uint8_t>(CompressionCodec::Lz4) ||
-                   raw == static_cast<std::uint8_t>(CompressionCodec::Zstd);
+                   raw == static_cast<std::uint8_t>(CompressionCodec::Zstd) ||
+                   raw == static_cast<std::uint8_t>(CompressionCodec::Jpeg);
         }
 
         [[nodiscard]] bool isValidMouseButtonId(std::uint8_t raw) noexcept {

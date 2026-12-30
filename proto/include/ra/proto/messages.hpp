@@ -23,6 +23,7 @@ namespace ra::proto {
         None = 0,
         Lz4 = 1,
         Zstd = 2,
+        Jpeg = 3
     };
 
     struct HandshakeMessage {
