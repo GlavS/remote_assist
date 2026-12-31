@@ -33,6 +33,7 @@
 #include "ra/agent/launch_config.hpp"
 #include "ra/core/dirty_region.hpp"
 #include "ra/core/input_injector.hpp"
+#include "ra/core/jpeg_codec.hpp"
 #include "ra/core/lz4_codec.hpp"
 #include "ra/core/screen_capturer.hpp"
 #include "ra/proto/frame.hpp"
@@ -113,7 +114,7 @@ namespace {
         static constexpr std::size_t kMaxInboundBuffer =
                 ra::proto::kFrameHeaderSize + ra::proto::kMaxPayloadSize;
         static constexpr std::size_t kMaxControlQueue = 16U;
-        static constexpr auto kFrameInterval = std::chrono::milliseconds{80};
+        static constexpr auto kFrameInterval = std::chrono::milliseconds{16};
 
         AgentClient(asio::io_context &io,
                     tcp::socket socket,
@@ -227,7 +228,7 @@ namespace {
             }
         }
 
-        void pumpNextCoalescedFrame() {
+                void pumpNextCoalescedFrame() {
             if (closing_ || frameInFlight_) {
                 return;
             }
@@ -250,26 +251,34 @@ namespace {
             msg.screenHeight = static_cast<std::uint16_t>(screenH);
             msg.update.dirtyRect = dirty;
 
-            const bool usedLz4 =
-                    ra::core::tryCompressBgraLz4(rawScratch_, compressedScratch_);
-            auto &activeBuf = usedLz4 ? compressedScratch_ : rawScratch_;
-            msg.compression = usedLz4
-                                  ? ra::proto::CompressionCodec::Lz4
-                                  : ra::proto::CompressionCodec::None;
-            msg.update.pixelsBgra.swap(activeBuf);
+            const bool hasJpeg = ra::core::tryCompressBgraJpeg(
+                dirty, rawScratch_, jpegScratch_, ra::core::kDefaultJpegQuality);
+            const bool hasLz4 =
+                ra::core::tryCompressBgraLz4(rawScratch_, lz4Scratch_);
+
+            auto *activeBuf = &rawScratch_;
+            msg.compression = ra::proto::CompressionCodec::None;
+            if (hasJpeg && (!hasLz4 || jpegScratch_.size() <= lz4Scratch_.size())) {
+                activeBuf = &jpegScratch_;
+                msg.compression = ra::proto::CompressionCodec::Jpeg;
+            } else if (hasLz4) {
+                activeBuf = &lz4Scratch_;
+                msg.compression = ra::proto::CompressionCodec::Lz4;
+            }
+            msg.update.pixelsBgra.swap(*activeBuf);
 
             ra::proto::ProtocolMessage protoMsg{std::move(msg)};
             std::vector<std::uint8_t> encoded{};
             const auto serErr = ra::proto::serializeMessage(protoMsg, encoded);
-            activeBuf.swap(
+            activeBuf->swap(
                 std::get<ra::proto::FrameUpdateMessage>(protoMsg).update.pixelsBgra);
             if (serErr != ra::proto::ProtocolError::None) {
                 return;
             }
 
             const std::uint64_t rawBytes =
-    static_cast<std::uint64_t>(dirty.width) *
-    static_cast<std::uint64_t>(dirty.height) * 4ULL;
+                static_cast<std::uint64_t>(dirty.width) *
+                static_cast<std::uint64_t>(dirty.height) * 4ULL;
             statsLastDirty_ = dirty;
             statsRawBytes_ += rawBytes;
             statsWireBytes_ += static_cast<std::uint64_t>(encoded.size());
@@ -278,6 +287,7 @@ namespace {
             frameInFlight_ = true;
             enqueueRaw(OutboundItem{.bytes = std::move(encoded), .isFrame = true});
         }
+
 
         void stopCaptureThread() {
             stopCapture_.store(true);
@@ -509,7 +519,8 @@ namespace {
         ra::core::ShadowFramebuffer shadow_;
         bool frameScheduled_{false};
         std::vector<std::uint8_t> rawScratch_{};
-        std::vector<std::uint8_t> compressedScratch_{};
+        std::vector<std::uint8_t> jpegScratch_{};
+        std::vector<std::uint8_t> lz4Scratch_{};
 
         std::atomic<bool> stopCapture_{false};
         std::thread captureThread_{};
@@ -619,11 +630,6 @@ int main(int argc, char *argv[]) {
                 sslCtx.set_default_verify_paths();
             }
 
-            if (!options.tlsCaFile.empty()) {
-                sslCtx.load_verify_file(options.tlsCaFile);
-            } else {
-                sslCtx.set_default_verify_paths();
-            }
             sslCtx.set_verify_mode(asio::ssl::verify_peer);
             sslCtx.set_verify_callback(asio::ssl::host_name_verification(options.host));
 
