@@ -228,7 +228,7 @@ namespace {
             }
         }
 
-                void pumpNextCoalescedFrame() {
+        void pumpNextCoalescedFrame() {
             if (closing_ || frameInFlight_) {
                 return;
             }
@@ -254,7 +254,7 @@ namespace {
             const bool hasJpeg = ra::core::tryCompressBgraJpeg(
                 dirty, rawScratch_, jpegScratch_, ra::core::kDefaultJpegQuality);
             const bool hasLz4 =
-                ra::core::tryCompressBgraLz4(rawScratch_, lz4Scratch_);
+                    ra::core::tryCompressBgraLz4(rawScratch_, lz4Scratch_);
 
             auto *activeBuf = &rawScratch_;
             msg.compression = ra::proto::CompressionCodec::None;
@@ -275,14 +275,6 @@ namespace {
             if (serErr != ra::proto::ProtocolError::None) {
                 return;
             }
-
-            const std::uint64_t rawBytes =
-                static_cast<std::uint64_t>(dirty.width) *
-                static_cast<std::uint64_t>(dirty.height) * 4ULL;
-            statsLastDirty_ = dirty;
-            statsRawBytes_ += rawBytes;
-            statsWireBytes_ += static_cast<std::uint64_t>(encoded.size());
-            activeFrameEnqueueAt_ = std::chrono::steady_clock::now();
 
             frameInFlight_ = true;
             enqueueRaw(OutboundItem{.bytes = std::move(encoded), .isFrame = true});
@@ -340,32 +332,6 @@ namespace {
                 writeQueue_.pop_front();
                 if (finishedFrame) {
                     frameInFlight_ = false;
-                    const auto now = std::chrono::steady_clock::now();
-                    const auto writeUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                        now - activeFrameEnqueueAt_).count();
-                    statsWriteUsSum_ += static_cast<std::uint64_t>(writeUs > 0 ? writeUs : 0);
-                    ++statsFrames_;
-
-                    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        now - statsWindowStart_).count();
-                    if (elapsedMs >= 1000 && statsFrames_ > 0U) {
-                        const double ratio = statsWireBytes_ > 0U
-                            ? static_cast<double>(statsRawBytes_) / static_cast<double>(statsWireBytes_)
-                            : 0.0;
-                        const auto avgWriteMs =
-                            (static_cast<double>(statsWriteUsSum_) / static_cast<double>(statsFrames_)) / 1000.0;
-                        std::cout << "[agent][stats] fps=" << statsFrames_
-                                  << " lastDirty=" << statsLastDirty_.width << 'x' << statsLastDirty_.height
-                                  << " rawKiB=" << (statsRawBytes_ / 1024ULL)
-                                  << " wireKiB=" << (statsWireBytes_ / 1024ULL)
-                                  << " ratio=" << ratio << 'x'
-                                  << " avgWriteMs=" << avgWriteMs << '\n' << std::flush;
-                        statsWindowStart_ = now;
-                        statsFrames_ = 0U;
-                        statsRawBytes_ = 0ULL;
-                        statsWireBytes_ = 0ULL;
-                        statsWriteUsSum_ = 0ULL;
-                    }
                 }
                 doWrite();
             };
@@ -531,14 +497,6 @@ namespace {
         bool frameInFlight_{false};
         bool closing_{false};
         bool closeAfterWrite_{false};
-        // В private: класса AgentClient (agent/src/main.cpp)
-        std::chrono::steady_clock::time_point statsWindowStart_{std::chrono::steady_clock::now()};
-        std::chrono::steady_clock::time_point activeFrameEnqueueAt_{};
-        std::uint32_t statsFrames_{0U};
-        std::uint64_t statsRawBytes_{0U};
-        std::uint64_t statsWireBytes_{0U};
-        std::uint64_t statsWriteUsSum_{0U};
-        ra::core::Rect statsLastDirty_{};
     };
 
 #ifdef _WIN32

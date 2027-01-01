@@ -116,9 +116,9 @@ namespace {
 
         void push(ra::proto::FrameUpdateMessage update) {
             std::lock_guard<std::mutex> lock(mutex);
-            if (updates.size() >= 3U) {
-                updates.pop_front();
-            }
+            // if (updates.size() >= 3U) {
+            //     updates.pop_front();
+            // }
             updates.push_back(std::move(update));
         }
 

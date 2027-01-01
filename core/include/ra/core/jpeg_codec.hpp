@@ -10,7 +10,7 @@
 
 namespace ra::core {
     inline constexpr std::size_t kJpegHeaderSize = 4U;
-    inline constexpr int kDefaultJpegQuality = 75;
+    inline constexpr int kDefaultJpegQuality = 60;
 
     // Возвращает true, если JPEG дал выигрыш (4 + jpegSize < rawBgra.size())
     // и записал результат в outEncoded. Иначе возвращает false (откат на None).
