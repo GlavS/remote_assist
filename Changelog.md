@@ -1,3 +1,9 @@
+## Remote Assist 0.1.4
+
+- Добавлен прикладной backpressure со скользящим окном `W = 6` неподтверждённых кадров в `AgentClient` (`PingMessage` / `PongMessage` с префиксом `nonce = 0x524141434B000000ULL`), эхо `ping->nonce` в `ra_viewer` и подъём страховочного лимита `maxPendingWriteFrames` на `ra_relay` с `64U` до `256U`.
+- Вынесен платформонезависимый маппинг клавиатуры `ra/agent/key_mapping.hpp`: добавлена полная поддержка OEM-пунктуации US-раскладки, клавиш numpad (`SDLK_KP_0`..`9`, `.`, `/`, `*`, `-`, `+`, `Enter`) и ввод кириллицы через WinAPI `KEYEVENTF_UNICODE` (при не зажатых `Ctrl`/`Alt`).
+- Добавлены юнит-тесты маппинга клавиш и окна подтверждений `FrameAckWindow` в `ra_agent_launch_tests`; убрано экранирование `\$` в командах замера трафика в `README.md`; версия поднята до `0.1.4`.
+
 ## Remote Assist 0.1.3
 
 - Добавлена сквозная поддержка `MoveRect` (`DXGI_OUTDUPL_MOVE_RECT` -> `MessageType::FrameMove = 7`, `kMaxMoveRects = 64`) для копирования сдвинутых областей без повторной пересылки пикселей при скроллинге и перетаскивании окон (`ra_relay` прозрачно пропускает кадр без пересборки).

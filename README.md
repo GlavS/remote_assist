@@ -12,8 +12,8 @@ ra_agent (Windows / Linux mock) ──TLS:7443──► ra_relay RelayServer ◄
 
 - **`core` (`ra::core`)** — интерфейсы `IScreenCapturer` и `IInputInjector`, объединение грязных регионов и сдвигов (`DirtyRegionAccumulator`, `ShadowFramebuffer`, `MoveRect`), сжатие `BGRA` через `libjpeg-turbo` (`CompressionCodec::Jpeg`, `TJSAMP_420`, качество по умолчанию `60`) с автоматическим откатом на LZ4 (`CompressionCodec::Lz4`) и `None`.
 - **`proto` (`ra::proto`)** — бинарный протокол с 8-байтным big-endian заголовком (`kFrameMagic = 0x5241`, версия `1`, лимит payload `16 MiB`, включая `MessageType::FrameMove = 7` с лимитом `kMaxMoveRects = 64`) и потоковым декодером `tryDecodeFrame`.
-- **`relay` (`ra::relay_lib`, `ra_relay`)** — асинхронный релей на Boost.Asio (`strand`), одноразовые токены `XXX-XXX-XXX`, выдача кода по пустому `HandshakeMessage` от `Agent` и `RateLimiter` по IP (пересылает сырые фреймы без перекодирования).
-- **`agent` (`ra::agent_config`, `ra_agent`)** — парсер аргументов запуска, окно показа кода доступа (`WS_EX_TOPMOST`), интервал опроса захвата `16 ms`, на Windows — DXGI Desktop Duplication (`GetFrameMoveRects` + `CopySubresourceRegion` по `dirtyRect`) и WinAPI `SendInput`, на Linux — динамический mock (`640x360`).
+- **`relay` (`ra::relay_lib`, `ra_relay`)** — асинхронный релей на Boost.Asio (`strand`), одноразовые токены `XXX-XXX-XXX`, выдача кода по пустому `HandshakeMessage` от `Agent`, `RateLimiter` по IP и страховочный лимит исходящей очереди `maxPendingWriteFrames = 256U` (пересылает сырые фреймы без перекодирования).
+- **`agent` (`ra::agent_config`, `ra_agent`)** — парсер аргументов запуска, окно показа кода доступа (`WS_EX_TOPMOST`), интервал опроса захвата `16 ms`, прикладное окно backpressure `W = 6` неподтверждённых кадров (`PingMessage` / `PongMessage`), на Windows — DXGI Desktop Duplication (`GetFrameMoveRects` + `CopySubresourceRegion` по `dirtyRect`) и WinAPI `SendInput` (US OEM-клавиши, numpad и кириллица через `KEYEVENTF_UNICODE`), на Linux — динамический mock (`640x360`).
 - **`viewer` (`ra::viewer_viewport`, `ra_viewer`)** — клиент оператора на SDL2 с режимами `Fit` и `1:1`, упорядоченной очередью входящих событий (`FrameMove` и `FrameUpdate` без отбрасывания инкрементальных патчей), парой render-target текстур (`canvas` + `scratch`) для сдвига областей, пересчётом координат мыши и распаковкой `CompressionCodec::Jpeg` и `CompressionCodec::Lz4`.
 
 ## Зависимости на Ubuntu / Debian
@@ -91,10 +91,10 @@ cmake --build build-release --target ra_bandwidth_bench -j
 Замер дельты `RX / TX` (в байтах) на сетевом интерфейсе VPS за 10 секунд и просмотр активных TCP-сессий на порту `7443`:
 
 ```bash
-IFACE=\$(ip route show default | awk '{print \$5; exit}')
-awk -v dev="\$IFACE:" '\$1 == dev {print \$2, \$10}' /proc/net/dev
+IFACE=$(ip route show default | awk '{print $5; exit}')
+awk -v dev="$IFACE:" '$1 == dev {print $2, $10}' /proc/net/dev
 sleep 10
-awk -v dev="\$IFACE:" '\$1 == dev {print \$2, \$10}' /proc/net/dev
+awk -v dev="$IFACE:" '$1 == dev {print $2, $10}' /proc/net/dev
 
 sudo ss -tin sport = :7443
 ```

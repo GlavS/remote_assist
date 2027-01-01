@@ -7,7 +7,7 @@
 
 [Setup]
 AppName=Remote Assist
-AppVersion=0.1.3
+AppVersion=0.1.4
 DefaultDirName={autopf}\RemoteAssist
 DefaultGroupName=Remote Assist
 OutputBaseFilename=RemoteAssistSetup
