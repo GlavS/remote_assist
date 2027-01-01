@@ -127,16 +127,23 @@ namespace ra::core {
         }
 
         bool applyUpdate(const FrameUpdate &update) noexcept {
+            bool changed = false;
+            for (const auto &mv: update.moveRects) {
+                if (applyMove(mv)) {
+                    changed = true;
+                }
+            }
+
             const auto clamped = clampRectToBounds(update.dirtyRect, width_, height_);
             if (!clamped.has_value()) {
-                return false;
+                return changed;
             }
 
             const auto expectedBytes =
                     static_cast<std::size_t>(update.dirtyRect.width) *
                     static_cast<std::size_t>(update.dirtyRect.height) * 4U;
             if (update.pixelsBgra.size() != expectedBytes) {
-                return false;
+                return changed;
             }
 
             const auto srcRowBytes = static_cast<std::size_t>(update.dirtyRect.width) * 4U;
@@ -188,10 +195,60 @@ namespace ra::core {
             return true;
         }
 
+        bool applyMove(const MoveRect &move) {
+            const auto &dst = move.dstRect;
+            if (isEmptyRect(dst) || width_ <= 0 || height_ <= 0) {
+                return false;
+            }
+            const auto maxW = static_cast<std::int64_t>(width_);
+            const auto maxH = static_cast<std::int64_t>(height_);
+            const auto srcX = static_cast<std::int64_t>(move.srcX);
+            const auto srcY = static_cast<std::int64_t>(move.srcY);
+            const auto dstX = static_cast<std::int64_t>(dst.x);
+            const auto dstY = static_cast<std::int64_t>(dst.y);
+            const auto w = static_cast<std::int64_t>(dst.width);
+            const auto h = static_cast<std::int64_t>(dst.height);
+            if (srcX < 0 || srcY < 0 || srcX + w > maxW || srcY + h > maxH ||
+                dstX < 0 || dstY < 0 || dstX + w > maxW || dstY + h > maxH) {
+                return false;
+            }
+
+            const auto stride = static_cast<std::size_t>(width_) * 4U;
+            const auto rowBytes = static_cast<std::size_t>(dst.width) * 4U;
+            const auto totalBytes = rowBytes * static_cast<std::size_t>(dst.height);
+            moveScratch_.resize(totalBytes);
+
+            for (std::int32_t row = 0; row < dst.height; ++row) {
+                const auto srcOffset =
+                        static_cast<std::size_t>(move.srcY + row) * stride +
+                        static_cast<std::size_t>(move.srcX) * 4U;
+                std::copy_n(
+                    pixels_.data() + srcOffset,
+                    rowBytes,
+                    moveScratch_.data() + static_cast<std::size_t>(row) * rowBytes);
+            }
+
+            for (std::int32_t row = 0; row < dst.height; ++row) {
+                const auto dstOffset =
+                        static_cast<std::size_t>(dst.y + row) * stride +
+                        static_cast<std::size_t>(dst.x) * 4U;
+                std::copy_n(
+                    moveScratch_.data() + static_cast<std::size_t>(row) * rowBytes,
+                    rowBytes,
+                    pixels_.data() + dstOffset);
+            }
+            return true;
+        }
+
+        void markFullDirty() noexcept {
+            dirty_.addClamped(Rect{0, 0, width_, height_}, width_, height_);
+        }
+
     private:
         std::int32_t width_{0};
         std::int32_t height_{0};
         std::vector<std::uint8_t> pixels_{};
+        std::vector<std::uint8_t> moveScratch_{};
         DirtyRegionAccumulator dirty_{};
     };
 } // namespace ra::core

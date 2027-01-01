@@ -59,6 +59,7 @@ namespace ra::agent::win {
             }
         };
     } // namespace
+
     DxgiScreenCapturer::DxgiScreenCapturer() {
         if (!initializeDeviceAndDuplication()) {
             logDxgi("Initial DXGI setup deferred; will retry in captureNext");
@@ -73,13 +74,11 @@ namespace ra::agent::win {
         forceFullFrame_.store(true, std::memory_order_release);
     }
 
-
     void DxgiScreenCapturer::releaseDuplication() noexcept {
         duplication_.reset();
         stagingTexture_.reset();
         forceFullFrame_.store(true, std::memory_order_release);
     }
-
     bool DxgiScreenCapturer::initializeDeviceAndDuplication() {
         releaseDuplication();
 
@@ -189,7 +188,6 @@ namespace ra::agent::win {
         return true;
     }
 
-
     std::optional<ra::core::FrameUpdate> DxgiScreenCapturer::captureNext(
         std::chrono::milliseconds timeoutMs) {
         if ((!duplication_ || !context_ || !stagingTexture_) &&
@@ -266,11 +264,67 @@ namespace ra::agent::win {
                 return std::nullopt;
             }
         }
-
         ra::core::DirtyRegionAccumulator dirtyAcc{};
+        std::vector<ra::core::MoveRect> moves{};
         if (needFullFrame) {
             dirtyAcc.addClamped(ra::core::Rect{0, 0, width_, height_}, width_, height_);
         } else if (frameInfo.TotalMetadataBufferSize > 0U) {
+            const std::size_t capMoves =
+                    (static_cast<std::size_t>(frameInfo.TotalMetadataBufferSize) +
+                     sizeof(DXGI_OUTDUPL_MOVE_RECT) - 1U) /
+                    sizeof(DXGI_OUTDUPL_MOVE_RECT);
+            moveScratch_.resize(std::max<std::size_t>(capMoves, 1U));
+            UINT moveBytes = 0U;
+            const auto moveBufBytes =
+                    static_cast<UINT>(moveScratch_.size() * sizeof(DXGI_OUTDUPL_MOVE_RECT));
+
+            const HRESULT moveHr = duplication_->GetFrameMoveRects(
+                moveBufBytes,
+                moveScratch_.data(),
+                &moveBytes);
+            if (moveHr == DXGI_ERROR_MORE_DATA && moveBytes > moveBufBytes) {
+                const std::size_t needMoves =
+                        (static_cast<std::size_t>(moveBytes) +
+                         sizeof(DXGI_OUTDUPL_MOVE_RECT) - 1U) /
+                        sizeof(DXGI_OUTDUPL_MOVE_RECT);
+                moveScratch_.resize(needMoves);
+                const HRESULT retryMoveHr = duplication_->GetFrameMoveRects(
+                    static_cast<UINT>(moveScratch_.size() * sizeof(DXGI_OUTDUPL_MOVE_RECT)),
+                    moveScratch_.data(),
+                    &moveBytes);
+                if (FAILED(retryMoveHr)) {
+                    logDxgi("GetFrameMoveRects retry failed", retryMoveHr, true);
+                    moveBytes = 0U;
+                }
+            } else if (FAILED(moveHr)) {
+                logDxgi("GetFrameMoveRects failed", moveHr, true);
+                moveBytes = 0U;
+            }
+
+            const std::size_t moveCount =
+                    static_cast<std::size_t>(moveBytes) / sizeof(DXGI_OUTDUPL_MOVE_RECT);
+            moves.reserve(moveCount);
+            for (std::size_t i = 0U; i < moveCount; ++i) {
+                const DXGI_OUTDUPL_MOVE_RECT &mr = moveScratch_[i];
+                const auto dstW = static_cast<std::int32_t>(
+                    mr.DestinationRect.right - mr.DestinationRect.left);
+                const auto dstH = static_cast<std::int32_t>(
+                    mr.DestinationRect.bottom - mr.DestinationRect.top);
+                if (dstW <= 0 || dstH <= 0) {
+                    continue;
+                }
+                moves.push_back(ra::core::MoveRect{
+                    .srcX = static_cast<std::int32_t>(mr.SourcePoint.x),
+                    .srcY = static_cast<std::int32_t>(mr.SourcePoint.y),
+                    .dstRect = ra::core::Rect{
+                        .x = static_cast<std::int32_t>(mr.DestinationRect.left),
+                        .y = static_cast<std::int32_t>(mr.DestinationRect.top),
+                        .width = dstW,
+                        .height = dstH,
+                    },
+                });
+            }
+
             const std::size_t capRects =
                     (static_cast<std::size_t>(frameInfo.TotalMetadataBufferSize) +
                      sizeof(RECT) - 1U) /
@@ -315,13 +369,18 @@ namespace ra::agent::win {
                     width_,
                     height_);
             }
-            if (!dirtyAcc.hasPending()) {
+            if (!dirtyAcc.hasPending() && moves.empty()) {
                 dirtyAcc.addClamped(ra::core::Rect{0, 0, width_, height_}, width_, height_);
             }
         }
 
         const auto maybeDirty = dirtyAcc.take();
         if (!maybeDirty.has_value()) {
+            if (!moves.empty()) {
+                ra::core::FrameUpdate update{};
+                update.moveRects = std::move(moves);
+                return update;
+            }
             return std::nullopt;
         }
         const ra::core::Rect dirty = *maybeDirty;
@@ -329,8 +388,6 @@ namespace ra::agent::win {
             dirty.x + dirty.width > width_ || dirty.y + dirty.height > height_) {
             return std::nullopt;
         }
-
-        context_->CopyResource(stagingTexture_.get(), frameTex.get());
 
         const D3D11_BOX srcBox{
             .left = static_cast<UINT>(dirty.x),
@@ -378,6 +435,7 @@ namespace ra::agent::win {
         ra::core::FrameUpdate update{};
         update.dirtyRect = dirty;
         update.pixelsBgra.resize(dstRowBytes * static_cast<std::size_t>(dirty.height));
+        update.moveRects = std::move(moves);
 
         for (std::int32_t row = 0; row < dirty.height; ++row) {
             const auto dstOffset = static_cast<std::size_t>(row) * dstRowBytes;

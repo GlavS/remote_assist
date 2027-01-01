@@ -206,6 +206,65 @@ namespace ra::proto {
             return {ProtocolError::None, msg};
         }
 
+        [[nodiscard]] bool isValidMoveRect(
+            const ra::core::MoveRect &mv,
+            std::uint16_t screenWidth,
+            std::uint16_t screenHeight) noexcept {
+            constexpr auto maxDim = static_cast<std::int32_t>(kMaxDimension);
+            const auto &dst = mv.dstRect;
+            if (dst.width <= 0 || dst.height <= 0 ||
+                dst.width > maxDim || dst.height > maxDim) {
+                return false;
+            }
+            const auto maxW = static_cast<std::int64_t>(screenWidth);
+            const auto maxH = static_cast<std::int64_t>(screenHeight);
+            const auto srcX = static_cast<std::int64_t>(mv.srcX);
+            const auto srcY = static_cast<std::int64_t>(mv.srcY);
+            const auto dstX = static_cast<std::int64_t>(dst.x);
+            const auto dstY = static_cast<std::int64_t>(dst.y);
+            const auto w = static_cast<std::int64_t>(dst.width);
+            const auto h = static_cast<std::int64_t>(dst.height);
+
+            return srcX >= 0 && srcY >= 0 && srcX + w <= maxW && srcY + h <= maxH &&
+                   dstX >= 0 && dstY >= 0 && dstX + w <= maxW && dstY + h <= maxH;
+        }
+
+        [[nodiscard]] DecodeResult<ProtocolMessage> decodeFrameMove(ByteReader &reader) {
+            FrameMoveMessage msg{};
+            std::uint16_t moveCount = 0U;
+            if (!reader.readBe16(msg.screenWidth) ||
+                !reader.readBe16(msg.screenHeight) ||
+                !reader.readBe16(moveCount)) {
+                return {ProtocolError::TruncatedPayload, {}};
+            }
+            if (msg.screenWidth == 0U || msg.screenHeight == 0U ||
+                msg.screenWidth > kMaxDimension || msg.screenHeight > kMaxDimension ||
+                moveCount == 0U || static_cast<std::size_t>(moveCount) > kMaxMoveRects) {
+                return {ProtocolError::InvalidDimensions, {}};
+            }
+
+            msg.moves.reserve(static_cast<std::size_t>(moveCount));
+            for (std::uint16_t i = 0U; i < moveCount; ++i) {
+                ra::core::MoveRect mv{};
+                if (!reader.readBeI32(mv.srcX) ||
+                    !reader.readBeI32(mv.srcY) ||
+                    !reader.readBeI32(mv.dstRect.x) ||
+                    !reader.readBeI32(mv.dstRect.y) ||
+                    !reader.readBeI32(mv.dstRect.width) ||
+                    !reader.readBeI32(mv.dstRect.height)) {
+                    return {ProtocolError::TruncatedPayload, {}};
+                }
+                if (!isValidMoveRect(mv, msg.screenWidth, msg.screenHeight)) {
+                    return {ProtocolError::InvalidDimensions, {}};
+                }
+                msg.moves.push_back(mv);
+            }
+            if (!reader.empty()) {
+                return {ProtocolError::TrailingBytes, {}};
+            }
+            return {ProtocolError::None, std::move(msg)};
+        }
+
         [[nodiscard]] DecodeResult<ProtocolMessage> decodeFrameUpdate(ByteReader &reader) {
             FrameUpdateMessage msg{};
             std::uint8_t rawCodec = 0U;
@@ -404,6 +463,31 @@ namespace ra::proto {
                 } else if constexpr (std::is_same_v<T, CloseSessionMessage>) {
                     msgType = MessageType::CloseSession;
                     writer.writeBe16(msg.reasonCode);
+                } else if constexpr (std::is_same_v<T, FrameMoveMessage>) {
+                    msgType = MessageType::FrameMove;
+                    if (msg.screenWidth == 0U || msg.screenHeight == 0U ||
+                        msg.screenWidth > kMaxDimension || msg.screenHeight > kMaxDimension ||
+                        msg.moves.empty() || msg.moves.size() > kMaxMoveRects) {
+                        validationErr = ProtocolError::InvalidDimensions;
+                        return;
+                    }
+                    for (const auto &mv: msg.moves) {
+                        if (!isValidMoveRect(mv, msg.screenWidth, msg.screenHeight)) {
+                            validationErr = ProtocolError::InvalidDimensions;
+                            return;
+                        }
+                    }
+                    writer.writeBe16(msg.screenWidth);
+                    writer.writeBe16(msg.screenHeight);
+                    writer.writeBe16(static_cast<std::uint16_t>(msg.moves.size()));
+                    for (const auto &mv: msg.moves) {
+                        writer.writeBeI32(mv.srcX);
+                        writer.writeBeI32(mv.srcY);
+                        writer.writeBeI32(mv.dstRect.x);
+                        writer.writeBeI32(mv.dstRect.y);
+                        writer.writeBeI32(mv.dstRect.width);
+                        writer.writeBeI32(mv.dstRect.height);
+                    }
                 }
             },
             message);
@@ -454,6 +538,8 @@ namespace ra::proto {
                 }
                 return {ProtocolError::None, msg};
             }
+            case MessageType::FrameMove:
+                return decodeFrameMove(reader);
         }
 
         return {ProtocolError::UnknownMessageType, {}};

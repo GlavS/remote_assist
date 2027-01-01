@@ -211,14 +211,29 @@ namespace {
                         shadow_ = ra::core::ShadowFramebuffer{
                             currentSize.width, currentSize.height
                         };
+                        pendingMoves_.clear();
                     }
 #ifdef _WIN32
                     static_cast<ra::agent::win::WinInputInjector &>(injector_)
                             .updateScreenSize(currentSize);
 #endif
-                    if (shadow_.applyUpdate(*maybeUpdate) && !frameScheduled_) {
-                        frameScheduled_ = true;
-                        shouldSchedule = true;
+                    if (shadow_.applyUpdate(*maybeUpdate)) {
+                        if (!maybeUpdate->moveRects.empty()) {
+                            if (pendingMoves_.size() + maybeUpdate->moveRects.size() >
+                                ra::proto::kMaxMoveRects) {
+                                pendingMoves_.clear();
+                                shadow_.markFullDirty();
+                            } else {
+                                pendingMoves_.insert(
+                                    pendingMoves_.end(),
+                                    maybeUpdate->moveRects.begin(),
+                                    maybeUpdate->moveRects.end());
+                            }
+                        }
+                        if (!frameScheduled_) {
+                            frameScheduled_ = true;
+                            shouldSchedule = true;
+                        }
                     }
                 }
 
@@ -234,16 +249,45 @@ namespace {
             }
 
             ra::core::Rect dirty{};
+            std::vector<ra::core::MoveRect> moves{};
             std::int32_t screenW = 0;
             std::int32_t screenH = 0;
+            bool hasDirty = false;
             {
                 std::lock_guard<std::mutex> lock(shadowMutex_);
                 frameScheduled_ = false;
-                if (!shadow_.takeCoalesced(dirty, rawScratch_)) {
+                moves.swap(pendingMoves_);
+                hasDirty = shadow_.takeCoalesced(dirty, rawScratch_);
+                if (!hasDirty && moves.empty()) {
                     return;
                 }
                 screenW = shadow_.width();
                 screenH = shadow_.height();
+            }
+
+            if (!moves.empty()) {
+                ra::proto::FrameMoveMessage moveMsg{};
+                moveMsg.screenWidth = static_cast<std::uint16_t>(screenW);
+                moveMsg.screenHeight = static_cast<std::uint16_t>(screenH);
+                moveMsg.moves = std::move(moves);
+
+                std::vector<std::uint8_t> encodedMove{};
+                if (ra::proto::serializeMessage(
+                        ra::proto::ProtocolMessage{std::move(moveMsg)}, encodedMove) ==
+                    ra::proto::ProtocolError::None) {
+                    enqueueRaw(OutboundItem{
+                        .bytes = std::move(encodedMove),
+                        .isFrame = !hasDirty,
+                    });
+                    if (!hasDirty) {
+                        frameInFlight_ = true;
+                        return;
+                    }
+                }
+            }
+
+            if (!hasDirty) {
+                return;
             }
 
             ra::proto::FrameUpdateMessage msg{};
@@ -482,6 +526,7 @@ namespace {
         ra::core::IInputInjector &injector_;
 
         std::mutex shadowMutex_{};
+        std::vector<ra::core::MoveRect> pendingMoves_{};
         ra::core::ShadowFramebuffer shadow_;
         bool frameScheduled_{false};
         std::vector<std::uint8_t> rawScratch_{};

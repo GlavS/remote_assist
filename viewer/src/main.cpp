@@ -110,22 +110,23 @@ namespace {
         return !out.token.empty();
     }
 
+    using ViewerFrameEvent = std::variant<
+        ra::proto::FrameMoveMessage,
+        ra::proto::FrameUpdateMessage>;
+
     struct SharedFrameQueue {
         std::mutex mutex{};
-        std::deque<ra::proto::FrameUpdateMessage> updates{};
+        std::deque<ViewerFrameEvent> events{};
 
-        void push(ra::proto::FrameUpdateMessage update) {
+        void push(ViewerFrameEvent event) {
             std::lock_guard<std::mutex> lock(mutex);
-            // if (updates.size() >= 3U) {
-            //     updates.pop_front();
-            // }
-            updates.push_back(std::move(update));
+            events.push_back(std::move(event));
         }
 
-        [[nodiscard]] std::deque<ra::proto::FrameUpdateMessage> drain() {
-            std::deque<ra::proto::FrameUpdateMessage> out{};
+        [[nodiscard]] std::deque<ViewerFrameEvent> drain() {
+            std::deque<ViewerFrameEvent> out{};
             std::lock_guard<std::mutex> lock(mutex);
-            out.swap(updates);
+            out.swap(events);
             return out;
         }
     };
@@ -385,7 +386,10 @@ namespace {
                     return false;
                 }
 
-                if (auto *frame =
+                if (auto *move =
+                        std::get_if<ra::proto::FrameMoveMessage>(&parsed.value)) {
+                    frameQueue_.push(std::move(*move));
+                } else if (auto *frame =
                         std::get_if<ra::proto::FrameUpdateMessage>(&parsed.value)) {
                     if (frame->compression == ra::proto::CompressionCodec::None) {
                         frameQueue_.push(std::move(*frame));
@@ -584,9 +588,85 @@ namespace {
         }
     }
 
+    void ensureRemoteTextures(SDL_Renderer *renderer,
+                              std::int32_t nextW,
+                              std::int32_t nextH,
+                              UniqueTexture &canvas,
+                              UniqueTexture &scratch,
+                              std::int32_t &remoteWidth,
+                              std::int32_t &remoteHeight) {
+        if (canvas != nullptr && scratch != nullptr &&
+            nextW == remoteWidth && nextH == remoteHeight) {
+            return;
+        }
+        canvas.reset(SDL_CreateTexture(renderer,
+                                       SDL_PIXELFORMAT_ARGB8888,
+                                       SDL_TEXTUREACCESS_TARGET,
+                                       nextW,
+                                       nextH));
+        scratch.reset(SDL_CreateTexture(renderer,
+                                        SDL_PIXELFORMAT_ARGB8888,
+                                        SDL_TEXTUREACCESS_TARGET,
+                                        nextW,
+                                        nextH));
+        if (canvas != nullptr) {
+            SDL_SetTextureBlendMode(canvas.get(), SDL_BLENDMODE_NONE);
+            SDL_SetRenderTarget(renderer, canvas.get());
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            SDL_RenderClear(renderer);
+            SDL_SetRenderTarget(renderer, nullptr);
+        }
+        if (scratch != nullptr) {
+            SDL_SetTextureBlendMode(scratch.get(), SDL_BLENDMODE_NONE);
+        }
+        remoteWidth = nextW;
+        remoteHeight = nextH;
+    }
+
+    void applyFrameMove(const ra::proto::FrameMoveMessage &msg,
+                        SDL_Renderer *renderer,
+                        UniqueTexture &canvas,
+                        UniqueTexture &scratch,
+                        std::int32_t &remoteWidth,
+                        std::int32_t &remoteHeight) {
+        const auto nextW = static_cast<std::int32_t>(msg.screenWidth);
+        const auto nextH = static_cast<std::int32_t>(msg.screenHeight);
+        if (nextW <= 0 || nextH <= 0) {
+            return;
+        }
+        ensureRemoteTextures(
+            renderer, nextW, nextH, canvas, scratch, remoteWidth, remoteHeight);
+        if (canvas == nullptr || scratch == nullptr) {
+            return;
+        }
+
+        for (const auto &mv: msg.moves) {
+            const auto &dst = mv.dstRect;
+            if (dst.width <= 0 || dst.height <= 0 ||
+                mv.srcX < 0 || mv.srcY < 0 ||
+                mv.srcX + dst.width > remoteWidth ||
+                mv.srcY + dst.height > remoteHeight ||
+                dst.x < 0 || dst.y < 0 ||
+                dst.x + dst.width > remoteWidth ||
+                dst.y + dst.height > remoteHeight) {
+                continue;
+            }
+            const SDL_Rect srcRect{mv.srcX, mv.srcY, dst.width, dst.height};
+            const SDL_Rect stageRect{0, 0, dst.width, dst.height};
+            const SDL_Rect dstRect{dst.x, dst.y, dst.width, dst.height};
+
+            SDL_SetRenderTarget(renderer, scratch.get());
+            SDL_RenderCopy(renderer, canvas.get(), &srcRect, &stageRect);
+            SDL_SetRenderTarget(renderer, canvas.get());
+            SDL_RenderCopy(renderer, scratch.get(), &stageRect, &dstRect);
+        }
+        SDL_SetRenderTarget(renderer, nullptr);
+    }
+
     void applyFrameUpdate(const ra::proto::FrameUpdateMessage &msg,
                           SDL_Renderer *renderer,
-                          UniqueTexture &texture,
+                          UniqueTexture &canvas,
+                          UniqueTexture &scratch,
                           std::int32_t &remoteWidth,
                           std::int32_t &remoteHeight) {
         const auto nextW = static_cast<std::int32_t>(msg.screenWidth);
@@ -594,19 +674,11 @@ namespace {
         if (nextW <= 0 || nextH <= 0) {
             return;
         }
-
-        if (texture == nullptr || nextW != remoteWidth || nextH != remoteHeight) {
-            texture.reset(SDL_CreateTexture(renderer,
-                                            SDL_PIXELFORMAT_ARGB8888,
-                                            SDL_TEXTUREACCESS_STREAMING,
-                                            nextW,
-                                            nextH));
-            remoteWidth = nextW;
-            remoteHeight = nextH;
-        }
+        ensureRemoteTextures(
+            renderer, nextW, nextH, canvas, scratch, remoteWidth, remoteHeight);
 
         const auto &rect = msg.update.dirtyRect;
-        if (texture == nullptr || rect.width <= 0 || rect.height <= 0 ||
+        if (canvas == nullptr || rect.width <= 0 || rect.height <= 0 ||
             rect.x < 0 || rect.y < 0 || rect.x + rect.width > remoteWidth ||
             rect.y + rect.height > remoteHeight) {
             return;
@@ -620,7 +692,7 @@ namespace {
 
         const SDL_Rect dst{rect.x, rect.y, rect.width, rect.height};
         const int pitch = rect.width * 4;
-        SDL_UpdateTexture(texture.get(), &dst, msg.update.pixelsBgra.data(), pitch);
+        SDL_UpdateTexture(canvas.get(), &dst, msg.update.pixelsBgra.data(), pitch);
     }
 } // namespace
 
@@ -678,6 +750,7 @@ int main(int argc, char *argv[]) {
     network.start();
 
     UniqueTexture texture{};
+    UniqueTexture scratchTexture{};
     std::int32_t remoteWidth = 0;
     std::int32_t remoteHeight = 0;
     auto scaleMode = ra::viewer::ScaleMode::Fit;
@@ -724,9 +797,25 @@ int main(int argc, char *argv[]) {
         }
 
         const auto pending = frameQueue.drain();
-        for (const auto &msg: pending) {
-            applyFrameUpdate(
-                msg, renderer.get(), texture, remoteWidth, remoteHeight);
+        for (const auto &item: pending) {
+            if (const auto *move = std::get_if<ra::proto::FrameMoveMessage>(&item)) {
+                applyFrameMove(
+                    *move,
+                    renderer.get(),
+                    texture,
+                    scratchTexture,
+                    remoteWidth,
+                    remoteHeight);
+            } else if (const auto *upd =
+                    std::get_if<ra::proto::FrameUpdateMessage>(&item)) {
+                applyFrameUpdate(
+                    *upd,
+                    renderer.get(),
+                    texture,
+                    scratchTexture,
+                    remoteWidth,
+                    remoteHeight);
+            }
         }
 
         SDL_SetRenderDrawColor(renderer.get(), 16, 16, 20, 255);

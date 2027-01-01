@@ -56,5 +56,6 @@ namespace ra::agent::win {
         std::atomic<bool> forceFullFrame_{true};
 
         std::vector<RECT> metadataScratch_{};
+        std::vector<DXGI_OUTDUPL_MOVE_RECT> moveScratch_{};
     };
 } // namespace ra::agent::win

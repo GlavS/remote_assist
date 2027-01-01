@@ -49,6 +49,7 @@ namespace ra::proto {
             case MessageType::Ping:
             case MessageType::Pong:
             case MessageType::CloseSession:
+            case MessageType::FrameMove:
                 return true;
         }
         return false;
