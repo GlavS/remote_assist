@@ -17,5 +17,6 @@ namespace ra::agent::win {
     private:
         std::atomic<std::int32_t> width_{1};
         std::atomic<std::int32_t> height_{1};
+        std::uint8_t heldModifiers_{0U};
     };
 } // namespace ra::agent::win

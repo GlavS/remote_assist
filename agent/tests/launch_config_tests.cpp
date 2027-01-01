@@ -6,6 +6,8 @@
 
 #include "ra/agent/launch_config.hpp"
 #include "ra/proto/messages.hpp"
+#include "ra/agent/key_mapping.hpp"
+#include "ra/agent/frame_ack_window.hpp"
 
 namespace {
     void require(bool condition, const char *expr, int line) {
@@ -68,6 +70,38 @@ int main() {
     RA_REQUIRE(cliAutoToken.config.token.empty());
     RA_REQUIRE(cliAutoToken.config.host == "203.0.113.10");
     RA_REQUIRE(cliAutoToken.config.port == "7443");
+
+    const auto dot = ra::agent::mapSdlKey(static_cast<std::uint32_t>('.'));
+    RA_REQUIRE(dot.kind == ra::agent::MappedKeyKind::VirtualKey && dot.code == 0xBEU);
+    const auto slash = ra::agent::mapSdlKey(static_cast<std::uint32_t>('/'));
+    RA_REQUIRE(slash.kind == ra::agent::MappedKeyKind::VirtualKey && slash.code == 0xBFU);
+    const auto backslash = ra::agent::mapSdlKey(static_cast<std::uint32_t>('\\'));
+    RA_REQUIRE(backslash.kind == ra::agent::MappedKeyKind::VirtualKey && backslash.code == 0xDCU);
+    const auto kp5 = ra::agent::mapSdlKey(0x4000005DU);
+    RA_REQUIRE(kp5.kind == ra::agent::MappedKeyKind::VirtualKey && kp5.code == 0x65U);
+    const auto kpDot = ra::agent::mapSdlKey(0x40000063U);
+    RA_REQUIRE(kpDot.kind == ra::agent::MappedKeyKind::VirtualKey && kpDot.code == 0x6EU);
+    const auto cyrillicYo = ra::agent::mapSdlKey(0x0451U);
+    RA_REQUIRE(cyrillicYo.kind == ra::agent::MappedKeyKind::Unicode && cyrillicYo.code == 0x0451U);
+    const auto unknownScancode = ra::agent::mapSdlKey(0x40000100U);
+    RA_REQUIRE(unknownScancode.kind == ra::agent::MappedKeyKind::None);
+
+    ra::agent::FrameAckWindow ackWin{6U};
+    std::array<std::uint64_t, 6U> sentNonces{};
+    for (std::size_t i = 0U; i < sentNonces.size(); ++i) {
+        RA_REQUIRE(ackWin.canSend());
+        sentNonces[i] = ackWin.nextNonce();
+    }
+    RA_REQUIRE(!ackWin.canSend());
+    RA_REQUIRE(!ackWin.onPong(0x524146554C4C4652ULL));
+    RA_REQUIRE(ackWin.inFlight() == 6U);
+    // Кумулятивный Pong на 3-й кадр освобождает сразу слоты 0, 1 и 2.
+    RA_REQUIRE(ackWin.onPong(sentNonces[2]));
+    RA_REQUIRE(ackWin.inFlight() == 3U && ackWin.canSend());
+    // Повторный Pong на уже закрытый кадр игнорируется.
+    RA_REQUIRE(!ackWin.onPong(sentNonces[1]));
+    ackWin.reset();
+    RA_REQUIRE(ackWin.inFlight() == 0U && ackWin.canSend());
 
 
     std::cout << "All ra_agent_launch tests passed.\n";
