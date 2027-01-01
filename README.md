@@ -10,11 +10,11 @@ ra_agent (Windows / Linux mock) ──TLS:7443──► ra_relay RelayServer ◄
                                              SessionRegistry (TTL 180s)
 ```
 
-- **`core` (`ra::core`)** — интерфейсы `IScreenCapturer` и `IInputInjector`, объединение грязных регионов (`DirtyRegionAccumulator`, `ShadowFramebuffer`), сжатие `BGRA` через `libjpeg-turbo` (`CompressionCodec::Jpeg`, `TJSAMP_420`, качество по умолчанию `75`) с автоматическим откатом на LZ4 (`CompressionCodec::Lz4`) и `None`.
-- **`proto` (`ra::proto`)** — бинарный протокол с 8-байтным big-endian заголовком (`kFrameMagic = 0x5241`, версия `1`, лимит payload `16 MiB`) и потоковым декодером `tryDecodeFrame`.
+- **`core` (`ra::core`)** — интерфейсы `IScreenCapturer` и `IInputInjector`, объединение грязных регионов и сдвигов (`DirtyRegionAccumulator`, `ShadowFramebuffer`, `MoveRect`), сжатие `BGRA` через `libjpeg-turbo` (`CompressionCodec::Jpeg`, `TJSAMP_420`, качество по умолчанию `60`) с автоматическим откатом на LZ4 (`CompressionCodec::Lz4`) и `None`.
+- **`proto` (`ra::proto`)** — бинарный протокол с 8-байтным big-endian заголовком (`kFrameMagic = 0x5241`, версия `1`, лимит payload `16 MiB`, включая `MessageType::FrameMove = 7` с лимитом `kMaxMoveRects = 64`) и потоковым декодером `tryDecodeFrame`.
 - **`relay` (`ra::relay_lib`, `ra_relay`)** — асинхронный релей на Boost.Asio (`strand`), одноразовые токены `XXX-XXX-XXX`, выдача кода по пустому `HandshakeMessage` от `Agent` и `RateLimiter` по IP (пересылает сырые фреймы без перекодирования).
-- **`agent` (`ra::agent_config`, `ra_agent`)** — парсер аргументов запуска, окно показа кода доступа (`WS_EX_TOPMOST`), интервал опроса захвата `16 ms`, на Windows — DXGI Desktop Duplication (`CopySubresourceRegion` по `dirtyRect`) и WinAPI `SendInput`, на Linux — динамический mock (`640x360`).
-- **`viewer` (`ra::viewer_viewport`, `ra_viewer`)** — клиент оператора на SDL2 с режимами `Fit` и `1:1`, ограниченной очередью входящих кадров (`3`), пересчётом координат мыши и распаковкой `CompressionCodec::Jpeg` и `CompressionCodec::Lz4`.
+- **`agent` (`ra::agent_config`, `ra_agent`)** — парсер аргументов запуска, окно показа кода доступа (`WS_EX_TOPMOST`), интервал опроса захвата `16 ms`, на Windows — DXGI Desktop Duplication (`GetFrameMoveRects` + `CopySubresourceRegion` по `dirtyRect`) и WinAPI `SendInput`, на Linux — динамический mock (`640x360`).
+- **`viewer` (`ra::viewer_viewport`, `ra_viewer`)** — клиент оператора на SDL2 с режимами `Fit` и `1:1`, упорядоченной очередью входящих событий (`FrameMove` и `FrameUpdate` без отбрасывания инкрементальных патчей), парой render-target текстур (`canvas` + `scratch`) для сдвига областей, пересчётом координат мыши и распаковкой `CompressionCodec::Jpeg` и `CompressionCodec::Lz4`.
 
 ## Зависимости на Ubuntu / Debian
 
@@ -76,7 +76,7 @@ cmake --build build-relay --target ra_relay -j
 ```bash
 cmake --build build-release --target ra_bandwidth_bench -j
 ./build-release/relay/ra_bandwidth_bench --host 127.0.0.1 --port 0 --codec lz4 --frames 30
-./build-release/relay/ra_bandwidth_bench --host 127.0.0.1 --port 0 --codec jpeg --quality 75 --frames 30
+./build-release/relay/ra_bandwidth_bench --host 127.0.0.1 --port 0 --codec jpeg --quality 60 --frames 30
 ```
 
 Прогон против внешнего `ra_relay` в локальной сети (TLS):
@@ -85,7 +85,7 @@ cmake --build build-release --target ra_bandwidth_bench -j
 ./build-release/relay/ra_bandwidth_bench \
   --host 192.168.0.158 --port 7443 \
   --tls-ca lan-tls/relay-cert.pem \
-  --codec jpeg --quality 75 --frames 30
+  --codec jpeg --quality 60 --frames 30
 ```
 
 Замер дельты `RX / TX` (в байтах) на сетевом интерфейсе VPS за 10 секунд и просмотр активных TCP-сессий на порту `7443`:

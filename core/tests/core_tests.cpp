@@ -150,12 +150,60 @@ namespace {
             ra::core::CodecStatus::InvalidDimensions);
     }
 
+    void testShadowFramebufferMoveRectOverlap() {
+        // 8x4, каждая строка i заполнена байтом (0x10 + i * 0x10)
+        ra::core::ShadowFramebuffer fb{8, 4};
+        std::vector<std::uint8_t> initPixels(8U * 4U * 4U, 0U);
+        for (std::int32_t y = 0; y < 4; ++y) {
+            const auto val = static_cast<std::uint8_t>(0x10U + static_cast<unsigned>(y) * 0x10U);
+            for (std::int32_t x = 0; x < 8; ++x) {
+                const auto idx = (static_cast<std::size_t>(y) * 8U + static_cast<std::size_t>(x)) * 4U;
+                initPixels[idx + 0U] = val;
+                initPixels[idx + 1U] = val;
+                initPixels[idx + 2U] = val;
+                initPixels[idx + 3U] = 0xFFU;
+            }
+        }
+        RA_REQUIRE(fb.applyUpdate(ra::core::FrameUpdate{
+            .dirtyRect = ra::core::Rect{0, 0, 8, 4},
+            .pixelsBgra = initPixels,
+        }));
+        ra::core::Rect rect{};
+        std::vector<std::uint8_t> scratch{};
+        RA_REQUIRE(fb.takeCoalesced(rect, scratch));
+
+        // Скролл вниз с перекрытием: строки [0..2] -> [1..3], затем свежая строка 0 (0x99)
+        ra::core::FrameUpdate scrollDown{
+            .dirtyRect = ra::core::Rect{0, 0, 8, 1},
+            .pixelsBgra = std::vector<std::uint8_t>(8U * 4U, 0x99U),
+            .moveRects = {
+                ra::core::MoveRect{
+                    .srcX = 0,
+                    .srcY = 0,
+                    .dstRect = ra::core::Rect{0, 1, 8, 3},
+                },
+            },
+        };
+        RA_REQUIRE(fb.applyUpdate(scrollDown));
+
+        // Помечаем весь буфер dirty, чтобы считать все 4 строки и проверить отсутствие затирания
+        fb.markFullDirty();
+        RA_REQUIRE(fb.takeCoalesced(rect, scratch));
+        RA_REQUIRE(rect.width == 8 && rect.height == 4);
+        RA_REQUIRE(scratch[0U] == 0x99U);
+        RA_REQUIRE(scratch[1U * 8U * 4U] == 0x10U);
+        RA_REQUIRE(scratch[2U * 8U * 4U] == 0x20U);
+        RA_REQUIRE(scratch[3U * 8U * 4U] == 0x30U);
+    }
+
+
 } // namespace
 
 int main() {
     testLz4RoundTripAndFallback();
     testDirtyRegionCoalescing();
     testJpegRoundTripAndValidation();
+    testShadowFramebufferMoveRectOverlap();
     std::cout << "All ra_core tests passed.\n";
     return 0;
 }

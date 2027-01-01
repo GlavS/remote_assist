@@ -1,3 +1,13 @@
+## Remote Assist 0.1.3
+
+- Добавлена сквозная поддержка `MoveRect` (`DXGI_OUTDUPL_MOVE_RECT` -> `MessageType::FrameMove = 7`, `kMaxMoveRects = 64`) для копирования сдвинутых областей без повторной пересылки пикселей при скроллинге и перетаскивании окон (`ra_relay` прозрачно пропускает кадр без пересборки).
+- В `ShadowFramebuffer` добавлено применение `moveRects` с промежуточным буфером при перекрытии `src` и `dst` строго до наложения `dirtyRect`; в `AgentClient` сдвиги накапливаются в порядке поступления с откатом на полный кадр при превышении `kMaxMoveRects`.
+- В `DxgiScreenCapturer` добавлено чтение `GetFrameMoveRects` до `GetFrameDirtyRects` (с обработкой `DXGI_ERROR_MORE_DATA`) и удалён лишний полноэкранный `CopyResource` перед `CopySubresourceRegion`.
+- В `ra_viewer` входящие `FrameMoveMessage` и `FrameUpdateMessage` объединены в единую упорядоченную очередь, а удалённый экран переведён на пару `SDL_TEXTUREACCESS_TARGET` текстур (`canvas` + `scratch`).
+- Добавлены тесты `FrameMoveMessage` в `ra_proto_tests` и перекрывающихся `MoveRect` в `ra_core_tests`; синхронизирован `README.md`.
+- Замер на боевом VPS (`194.32.230.200:7443`, окно 10 s при активной динамике/скроллинге): `RX = 16 238 831 B` (`15.49 MiB`, `12.99 Mbit/s`), `TX = 10 276 214 B` (`9.8 MiB`, `8.22 Mbit/s`), `rtt = 30.7–32.8 ms`.
+
+
 ## Remote Assist 0.1.2
 
 - Добавлен кодек `CompressionCodec::Jpeg` (`libjpeg-turbo` / TurboJPEG API, `TJPF_BGRX`, `TJSAMP_420`, `kDefaultJpegQuality = 60`) с проверкой ожидаемого размера и заголовка JPEG; `ra_agent` автоматически выбирает меньший буфер между `Jpeg` и `Lz4` с откатом на `None`.
