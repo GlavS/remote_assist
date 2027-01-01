@@ -1,4 +1,5 @@
 #include "platform/windows/win_input_injector.hpp"
+#include "ra/agent/key_mapping.hpp"
 
 #include <windows.h>
 
@@ -100,14 +101,47 @@ namespace ra::agent::win {
         }
 
         if (const auto *key = std::get_if<ra::core::KeyEvent>(&event)) {
-            const WORD vk = mapSdlKeyToVirtualKey(key->keyCode);
-            if (vk == 0U) {
+            const auto mapped = ra::agent::mapSdlKey(key->keyCode);
+            if (mapped.kind == ra::agent::MappedKeyKind::None) {
+                return;
+            }
+
+            if (mapped.kind == ra::agent::MappedKeyKind::VirtualKey) {
+                const WORD vk = static_cast<WORD>(mapped.code);
+                std::uint8_t modBit = 0U;
+                if (vk == VK_LCONTROL) {
+                    modBit = 0x01U;
+                } else if (vk == VK_RCONTROL) {
+                    modBit = 0x02U;
+                } else if (vk == VK_LMENU) {
+                    modBit = 0x04U;
+                } else if (vk == VK_RMENU) {
+                    modBit = 0x08U;
+                }
+                if (modBit != 0U) {
+                    if (key->pressed) {
+                        heldModifiers_ = static_cast<std::uint8_t>(heldModifiers_ | modBit);
+                    } else {
+                        heldModifiers_ = static_cast<std::uint8_t>(heldModifiers_ & ~modBit);
+                    }
+                }
+
+                input.type = INPUT_KEYBOARD;
+                input.ki.wVk = vk;
+                input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+                input.ki.dwFlags = key->pressed ? 0U : KEYEVENTF_KEYUP;
+                (void) SendInput(1U, &input, sizeof(INPUT));
+                return;
+            }
+
+            if (heldModifiers_ != 0U) {
                 return;
             }
             input.type = INPUT_KEYBOARD;
-            input.ki.wVk = vk;
-            input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-            input.ki.dwFlags = key->pressed ? 0U : KEYEVENTF_KEYUP;
+            input.ki.wVk = 0U;
+            input.ki.wScan = static_cast<WORD>(mapped.code);
+            input.ki.dwFlags =
+                    KEYEVENTF_UNICODE | (key->pressed ? 0U : KEYEVENTF_KEYUP);
             (void) SendInput(1U, &input, sizeof(INPUT));
         }
     }
