@@ -51,8 +51,7 @@ Thumbs.db
 # Файлы ключей и сертификатов
 *.pem
 
-remote-assist-final.txt
-commands.txt
+# Инфраструктурная папка
 /deploy/
 
 
