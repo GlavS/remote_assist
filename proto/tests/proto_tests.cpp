@@ -178,6 +178,90 @@ namespace {
         RA_REQUIRE(out.update.pixelsBgra == jpegMsg.update.pixelsBgra);
     }
 
+        void testFrameMoveValidationAndRoundTrip() {
+        const ra::proto::FrameMoveMessage moveMsg{
+            .screenWidth = 1920U,
+            .screenHeight = 1080U,
+            .moves = {
+                ra::core::MoveRect{
+                    .srcX = 100,
+                    .srcY = 200,
+                    .dstRect = ra::core::Rect{.x = 120, .y = 160, .width = 640, .height = 480},
+                },
+                ra::core::MoveRect{
+                    .srcX = 0,
+                    .srcY = 40,
+                    .dstRect = ra::core::Rect{.x = 0, .y = 0, .width = 1920, .height = 1040},
+                },
+            },
+        };
+
+        std::vector<std::uint8_t> wire;
+        RA_REQUIRE(ra::proto::serializeMessage(moveMsg, wire) == ra::proto::ProtocolError::None);
+
+        const auto decoded = ra::proto::tryDecodeFrame(wire);
+        RA_REQUIRE(decoded.status == ra::proto::DecodeFrameStatus::Ok);
+        RA_REQUIRE(decoded.frame.header.type == ra::proto::MessageType::FrameMove);
+
+        const auto parsed = ra::proto::deserializeMessage(decoded.frame);
+        RA_REQUIRE(parsed.ok());
+        const auto &out = std::get<ra::proto::FrameMoveMessage>(parsed.value);
+        RA_REQUIRE(out.screenWidth == 1920U && out.screenHeight == 1080U);
+        RA_REQUIRE(out.moves.size() == 2U);
+        RA_REQUIRE(out.moves[0].srcX == 100 && out.moves[0].srcY == 200);
+        RA_REQUIRE(out.moves[0].dstRect.x == 120 && out.moves[0].dstRect.y == 160);
+        RA_REQUIRE(out.moves[0].dstRect.width == 640 && out.moves[0].dstRect.height == 480);
+
+        // TrailingBytes после валидного payload
+        std::vector<std::uint8_t> payloadWithTail(
+            decoded.frame.payload.begin(), decoded.frame.payload.end());
+        payloadWithTail.push_back(0xAAU);
+        std::vector<std::uint8_t> tailWire;
+        RA_REQUIRE(
+            ra::proto::encodeFrame(
+                ra::proto::MessageType::FrameMove, payloadWithTail, tailWire) ==
+            ra::proto::ProtocolError::None);
+        const auto tailFrame = ra::proto::tryDecodeFrame(tailWire);
+        RA_REQUIRE(tailFrame.status == ra::proto::DecodeFrameStatus::Ok);
+        RA_REQUIRE(
+            ra::proto::deserializeMessage(tailFrame.frame).error ==
+            ra::proto::ProtocolError::TrailingBytes);
+
+        // Превышение kMaxMoveRects
+        ra::proto::FrameMoveMessage tooMany{
+            .screenWidth = 1920U,
+            .screenHeight = 1080U,
+            .moves = std::vector<ra::core::MoveRect>(
+                ra::proto::kMaxMoveRects + 1U,
+                ra::core::MoveRect{
+                    .srcX = 0,
+                    .srcY = 0,
+                    .dstRect = ra::core::Rect{.x = 0, .y = 0, .width = 16, .height = 16},
+                }),
+        };
+        std::vector<std::uint8_t> dummy;
+        RA_REQUIRE(
+            ra::proto::serializeMessage(tooMany, dummy) ==
+            ra::proto::ProtocolError::InvalidDimensions);
+
+        // Выход dstRect за пределы экрана
+        const ra::proto::FrameMoveMessage outOfBounds{
+            .screenWidth = 640U,
+            .screenHeight = 360U,
+            .moves = {
+                ra::core::MoveRect{
+                    .srcX = 0,
+                    .srcY = 0,
+                    .dstRect = ra::core::Rect{.x = 600, .y = 0, .width = 64, .height = 32},
+                },
+            },
+        };
+        RA_REQUIRE(
+            ra::proto::serializeMessage(outOfBounds, dummy) ==
+            ra::proto::ProtocolError::InvalidDimensions);
+    }
+
+
 } // namespace
 
 int main() {
@@ -185,6 +269,7 @@ int main() {
     testByteByBytePartialReads();
     testCorruptedHeadersAndEnums();
     testJpegCodecRoundTrip();
+    testFrameMoveValidationAndRoundTrip();
     std::cout << "All ra_proto tests passed.\n";
     return 0;
 }

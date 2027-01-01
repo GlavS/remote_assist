@@ -13,6 +13,7 @@
 namespace ra::proto {
     inline constexpr std::size_t kMaxTokenLength = 128U;
     inline constexpr std::uint16_t kMaxDimension = 16384U;
+    inline constexpr std::size_t kMaxMoveRects = 64U;
 
     enum class ClientRole : std::uint8_t {
         Agent = 1,
@@ -24,6 +25,12 @@ namespace ra::proto {
         Lz4 = 1,
         Zstd = 2,
         Jpeg = 3
+    };
+
+    struct FrameMoveMessage {
+        std::uint16_t screenWidth{0};
+        std::uint16_t screenHeight{0};
+        std::vector<ra::core::MoveRect> moves{};
     };
 
     struct HandshakeMessage {
@@ -60,7 +67,8 @@ namespace ra::proto {
         InputEventMessage,
         PingMessage,
         PongMessage,
-        CloseSessionMessage>;
+        CloseSessionMessage,
+        FrameMoveMessage>;
 
     template<typename T>
     struct DecodeResult {

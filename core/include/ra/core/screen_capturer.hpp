@@ -20,9 +20,16 @@ namespace ra::core {
         std::int32_t height{0};
     };
 
+    struct MoveRect {
+        std::int32_t srcX{0};
+        std::int32_t srcY{0};
+        Rect dstRect{};
+    };
+
     struct FrameUpdate {
         Rect dirtyRect{};
         std::vector<std::uint8_t> pixelsBgra{};
+        std::vector<MoveRect> moveRects{};
     };
 
     class IScreenCapturer {

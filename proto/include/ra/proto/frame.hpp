@@ -18,6 +18,7 @@ namespace ra::proto {
         Ping = 4,
         Pong = 5,
         CloseSession = 6,
+        FrameMove = 7
     };
 
     enum class ProtocolError : std::uint8_t {
