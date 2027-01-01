@@ -414,11 +414,13 @@ namespace {
                             frameQueue_.push(std::move(*frame));
                         }
                     }
-                } else if (std::holds_alternative<ra::proto::PingMessage>(
-                    parsed.value)) {
+                } else if (const auto *ping =
+                        std::get_if<ra::proto::PingMessage>(&parsed.value)) {
                     std::vector<std::uint8_t> pong{};
                     if (ra::proto::serializeMessage(
-                            ra::proto::ProtocolMessage{ra::proto::PongMessage{}},
+                            ra::proto::ProtocolMessage{
+                                ra::proto::PongMessage{.nonce = ping->nonce}
+                            },
                             pong) == ra::proto::ProtocolError::None) {
                         enqueueRaw(std::move(pong));
                     }

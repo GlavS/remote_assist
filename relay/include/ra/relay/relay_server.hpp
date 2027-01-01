@@ -23,7 +23,7 @@ namespace ra::relay {
         std::string bindAddress{"127.0.0.1"};
         std::uint16_t port{0U};
         std::chrono::seconds handshakeTimeout{10};
-        std::size_t maxPendingWriteFrames{64U};
+        std::size_t maxPendingWriteFrames{256U};
         bool useTls{false};
         std::string tlsCertFile{};
         std::string tlsKeyFile{};
