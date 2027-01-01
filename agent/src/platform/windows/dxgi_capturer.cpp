@@ -332,6 +332,24 @@ namespace ra::agent::win {
 
         context_->CopyResource(stagingTexture_.get(), frameTex.get());
 
+        const D3D11_BOX srcBox{
+            .left = static_cast<UINT>(dirty.x),
+            .top = static_cast<UINT>(dirty.y),
+            .front = 0U,
+            .right = static_cast<UINT>(dirty.x + dirty.width),
+            .bottom = static_cast<UINT>(dirty.y + dirty.height),
+            .back = 1U,
+        };
+        context_->CopySubresourceRegion(
+            stagingTexture_.get(),
+            0U,
+            0U,
+            0U,
+            0U,
+            frameTex.get(),
+            0U,
+            &srcBox);
+
         D3D11_MAPPED_SUBRESOURCE mapped{};
         const HRESULT mapHr = context_->Map(
             stagingTexture_.get(),
@@ -345,17 +363,16 @@ namespace ra::agent::win {
         }
         MappedSubresourceGuard mapGuard{context_.get(), stagingTexture_.get()};
 
-        const auto minRowPitch = static_cast<std::size_t>(width_) * 4U;
+        const auto dstRowBytes = static_cast<std::size_t>(dirty.width) * 4U;
         const auto rowPitch = static_cast<std::size_t>(mapped.RowPitch);
-        if (rowPitch < minRowPitch) {
+        if (rowPitch < dstRowBytes) {
             logDxgi(
-                "Mapped RowPitch smaller than width * 4",
+                "Mapped RowPitch smaller than dirty.width * 4",
                 static_cast<HRESULT>(mapped.RowPitch),
                 true);
             return std::nullopt;
         }
 
-        const auto dstRowBytes = static_cast<std::size_t>(dirty.width) * 4U;
         const auto *srcBase = static_cast<const std::uint8_t *>(mapped.pData);
 
         ra::core::FrameUpdate update{};
@@ -363,12 +380,10 @@ namespace ra::agent::win {
         update.pixelsBgra.resize(dstRowBytes * static_cast<std::size_t>(dirty.height));
 
         for (std::int32_t row = 0; row < dirty.height; ++row) {
-            const auto srcY = static_cast<std::size_t>(dirty.y + row);
-            const auto srcXBytes = static_cast<std::size_t>(dirty.x) * 4U;
             const auto dstOffset = static_cast<std::size_t>(row) * dstRowBytes;
             std::memcpy(
                 update.pixelsBgra.data() + dstOffset,
-                srcBase + srcY * rowPitch + srcXBytes,
+                srcBase + static_cast<std::size_t>(row) * rowPitch,
                 dstRowBytes);
         }
 

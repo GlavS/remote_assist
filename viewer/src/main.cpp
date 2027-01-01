@@ -26,6 +26,7 @@
 #endif
 
 #include "ra/core/input_injector.hpp"
+#include "ra/core/jpeg_codec.hpp"
 #include "ra/core/lz4_codec.hpp"
 #include "ra/proto/frame.hpp"
 #include "ra/proto/messages.hpp"
@@ -115,9 +116,9 @@ namespace {
 
         void push(ra::proto::FrameUpdateMessage update) {
             std::lock_guard<std::mutex> lock(mutex);
-            if (updates.size() >= 16U) {
-                updates.pop_front();
-            }
+            // if (updates.size() >= 3U) {
+            //     updates.pop_front();
+            // }
             updates.push_back(std::move(update));
         }
 
@@ -398,6 +399,16 @@ namespace {
                             frame->update.pixelsBgra = std::move(rawBgra);
                             frameQueue_.push(std::move(*frame));
                         }
+                    } else if (frame->compression == ra::proto::CompressionCodec::Jpeg) {
+                        std::vector<std::uint8_t> rawBgra{};
+                        if (ra::core::decompressBgraJpeg(
+                                frame->update.dirtyRect,
+                                frame->update.pixelsBgra,
+                                rawBgra) == ra::core::CodecStatus::Ok) {
+                            frame->compression = ra::proto::CompressionCodec::None;
+                            frame->update.pixelsBgra = std::move(rawBgra);
+                            frameQueue_.push(std::move(*frame));
+                        }
                     }
                 } else if (std::holds_alternative<ra::proto::PingMessage>(
                     parsed.value)) {
@@ -540,7 +551,9 @@ namespace {
                 return;
             }
 
-            if (ctrlAlt && scaleMode == ra::viewer::ScaleMode::PixelToPixel &&
+            const bool altShift = (mod & KMOD_ALT) != 0 && (mod & KMOD_SHIFT) != 0;
+
+            if (altShift && scaleMode == ra::viewer::ScaleMode::PixelToPixel &&
                 (sym == SDLK_LEFT || sym == SDLK_RIGHT ||
                  sym == SDLK_UP || sym == SDLK_DOWN)) {
                 if (event.type == SDL_KEYDOWN) {

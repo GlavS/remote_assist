@@ -68,3 +68,24 @@ if [[ ! -f "${PREFIX}/lib/libssl.dll.a" ]]; then
   sudo make install_sw
   cd "${WORKDIR}"
 fi
+
+JPEGTURBO_VER="3.0.4"
+JPEGTURBO_URL="$(printf '%s://%s/%s/%s/releases/download/%s/libjpeg-turbo-%s.tar.gz' \
+  "${SCHEME}" "github.com" "libjpeg-turbo" "libjpeg-turbo" "${JPEGTURBO_VER}" "${JPEGTURBO_VER}")"
+
+
+if [[ ! -f "${PREFIX}/lib/pkgconfig/libturbojpeg.pc" ]]; then
+  curl -fL -o "libjpeg-turbo-${JPEGTURBO_VER}.tar.gz" "${JPEGTURBO_URL}"
+  tar -xf "libjpeg-turbo-${JPEGTURBO_VER}.tar.gz"
+  cmake -S "libjpeg-turbo-${JPEGTURBO_VER}" -B "${WORKDIR}/build-jpegturbo" \
+    -DCMAKE_SYSTEM_NAME=Windows \
+    -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+    -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc-posix \
+    -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_STATIC=ON \
+    -DENABLE_SHARED=OFF \
+    -DWITH_TURBOJPEG=ON
+  cmake --build "${WORKDIR}/build-jpegturbo" -j"$(nproc)"
+  sudo cmake --install "${WORKDIR}/build-jpegturbo"
+fi
