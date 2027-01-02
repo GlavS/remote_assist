@@ -57,7 +57,6 @@ namespace ra::relay {
             return ec ? std::string{"unknown"} : ep.address().to_string();
         }
 
-        // В анонимном namespace (relay/src/relay_server.cpp):
         SharedBytes makeHandshakeAck(const std::string &token) {
             auto raw = std::make_shared<std::vector<std::uint8_t> >();
             const proto::ProtocolError serErr = proto::serializeMessage(
