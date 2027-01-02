@@ -49,7 +49,7 @@ int main(int argc, char *argv[]) {
         relayServer.start();
 
         std::cout << "ra_relay TCP (" << (relayConfig.useTls ? "TLS" : "PLAIN") << "): "
-                << cli.bindAddress << ':' << relayServer.localPort() << '\n';
+                << cli.bindAddress << ':' << relayServer.localPort() << '\n' << std::flush;
 
         io.run();
         return 0;
