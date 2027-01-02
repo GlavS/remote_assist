@@ -3,7 +3,6 @@
 #include <chrono>
 #include <csignal>
 #include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <exception>
@@ -19,7 +18,6 @@
 #include <utility>
 #include <variant>
 #include <vector>
-#include <algorithm>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -31,6 +29,7 @@
 #include <openssl/ssl.h>
 #endif
 
+#include "ra/agent/frame_ack_window.hpp"
 #include "ra/agent/launch_config.hpp"
 #include "ra/core/dirty_region.hpp"
 #include "ra/core/input_injector.hpp"
@@ -115,10 +114,7 @@ namespace {
         static constexpr std::size_t kMaxInboundBuffer =
                 ra::proto::kFrameHeaderSize + ra::proto::kMaxPayloadSize;
         static constexpr std::size_t kMaxControlQueue = 16U;
-        static constexpr std::size_t kMaxInFlightFrames = 6U;
         static constexpr std::uint64_t kRequestFullFrameNonce = 0x524146554C4C4652ULL;
-        static constexpr std::uint64_t kFrameAckNoncePrefix = 0x524141434B000000ULL; // "RAACK\0\0\0"
-        static constexpr std::uint64_t kFrameAckNonceMask = 0xFFFFFFFFFF000000ULL;
         static constexpr auto kFrameInterval = std::chrono::milliseconds{16};
 
 
@@ -250,17 +246,15 @@ namespace {
         }
 
         void enqueueFrameAckPing() {
-            const std::uint64_t seq = (++nextFrameAckSeq_) & 0x00FFFFFFULL;
-            const std::uint64_t nonce = kFrameAckNoncePrefix | seq;
-            unackedFrameNonces_.push_back(nonce);
+            const std::uint64_t nonce = frameAckWindow_.nextNonce();
             enqueueControlMessage(
                 ra::proto::ProtocolMessage{ra::proto::PingMessage{.nonce = nonce}},
                 true);
         }
 
         void pumpNextCoalescedFrame() {
-            if (closing_ || writeInFlight_ ||
-                unackedFrameNonces_.size() >= kMaxInFlightFrames) {
+            if (closing_ || writeInFlight_
+                || !frameAckWindow_.canSend()) {
                 return;
             }
 
@@ -490,22 +484,15 @@ namespace {
                 } else if (const auto *ping =
                         std::get_if<ra::proto::PingMessage>(&parsed.value)) {
                     if (ping->nonce == kRequestFullFrameNonce) {
-                        unackedFrameNonces_.clear();
+                        frameAckWindow_.reset();
                         capturer_.requestFullFrame();
                     }
                     enqueueControlMessage(
                         ra::proto::ProtocolMessage{ra::proto::PongMessage{.nonce = ping->nonce}});
                 } else if (const auto *pong =
                         std::get_if<ra::proto::PongMessage>(&parsed.value)) {
-                    if ((pong->nonce & kFrameAckNonceMask) == kFrameAckNoncePrefix) {
-                        const auto it = std::find(
-                            unackedFrameNonces_.begin(),
-                            unackedFrameNonces_.end(),
-                            pong->nonce);
-                        if (it != unackedFrameNonces_.end()) {
-                            unackedFrameNonces_.erase(unackedFrameNonces_.begin(), it + 1);
-                            pumpNextCoalescedFrame();
-                        }
+                    if (frameAckWindow_.onPong(pong->nonce)) {
+                        pumpNextCoalescedFrame();
                     }
                 } else if (std::holds_alternative<ra::proto::CloseSessionMessage>(parsed.value)) {
                     std::cout << "[agent] Peer closed session\n" << std::flush;
@@ -571,8 +558,7 @@ namespace {
         std::vector<std::uint8_t> inbound_{};
         std::deque<OutboundItem> writeQueue_{};
         bool writeInFlight_{false};
-        std::uint64_t nextFrameAckSeq_{0ULL};
-        std::deque<std::uint64_t> unackedFrameNonces_{};
+        ra::agent::FrameAckWindow frameAckWindow_{};
         bool closing_{false};
         bool closeAfterWrite_{false};
     };

@@ -15,46 +15,6 @@ namespace ra::agent::win {
             const auto clamped = std::clamp<std::int64_t>(coord, 0, extent - 1);
             return static_cast<LONG>((clamped * 65535) / static_cast<std::int64_t>(extent - 1));
         }
-
-        [[nodiscard]] WORD mapSdlKeyToVirtualKey(std::uint32_t sdlKey) noexcept {
-            if (sdlKey >= static_cast<std::uint32_t>('a') &&
-                sdlKey <= static_cast<std::uint32_t>('z')) {
-                return static_cast<WORD>('A' + (sdlKey - static_cast<std::uint32_t>('a')));
-            }
-            if (sdlKey >= static_cast<std::uint32_t>('0') &&
-                sdlKey <= static_cast<std::uint32_t>('9')) {
-                return static_cast<WORD>(sdlKey);
-            }
-
-            switch (sdlKey) {
-                case 8U: return VK_BACK;
-                case 9U: return VK_TAB;
-                case 13U: return VK_RETURN;
-                case 27U: return VK_ESCAPE;
-                case 32U: return VK_SPACE;
-                case 127U: return VK_DELETE;
-                case 0x40000049U: return VK_INSERT;
-                case 0x4000004AU: return VK_HOME;
-                case 0x4000004BU: return VK_PRIOR;
-                case 0x4000004DU: return VK_END;
-                case 0x4000004EU: return VK_NEXT;
-                case 0x4000004FU: return VK_RIGHT;
-                case 0x40000050U: return VK_LEFT;
-                case 0x40000051U: return VK_DOWN;
-                case 0x40000052U: return VK_UP;
-                case 0x400000E0U: return VK_LCONTROL;
-                case 0x400000E1U: return VK_LSHIFT;
-                case 0x400000E2U: return VK_LMENU;
-                case 0x400000E4U: return VK_RCONTROL;
-                case 0x400000E5U: return VK_RSHIFT;
-                case 0x400000E6U: return VK_RMENU;
-                default:
-                    if (sdlKey >= 0x4000003AU && sdlKey <= 0x40000045U) {
-                        return static_cast<WORD>(VK_F1 + (sdlKey - 0x4000003AU));
-                    }
-                    return 0U;
-            }
-        }
     } // namespace
 
     WinInputInjector::WinInputInjector(
