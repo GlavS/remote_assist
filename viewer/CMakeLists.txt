@@ -17,6 +17,8 @@ target_link_libraries(ra_viewer_viewport INTERFACE
 
 add_executable(ra_viewer
         src/main.cpp
+        src/network_client.cpp
+        src/frame_renderer.cpp
 )
 
 target_compile_definitions(ra_viewer PRIVATE
